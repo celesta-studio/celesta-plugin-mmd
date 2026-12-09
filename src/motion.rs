@@ -14,6 +14,9 @@ pub const FRAMES_PER_SECOND: f64 = 30.0;
 /// The bytes of a name in a VMD's bone keyframe.
 const BONE_NAME: usize = 15;
 
+/// The bytes of an IK bone's name where a motion switches its IK.
+const IK_NAME: usize = 20;
+
 /// `name` in Shift_JIS.
 pub fn shift_jis(name: &str) -> Vec<u8> {
     encoding_rs::SHIFT_JIS.encode(name).0.into_owned()
@@ -141,6 +144,10 @@ pub struct Motion {
     morphs: HashMap<Vec<u8>, Vec<MorphKey>>,
     cameras: Vec<CameraKey>,
     lights: Vec<LightKey>,
+    /// By IK bone name: the frames from which its IK is on or off.
+    iks: HashMap<Vec<u8>, Vec<(u32, bool)>>,
+    /// The frames from which the model is shown or hidden.
+    shows: Vec<(u32, bool)>,
     /// The last frame that has a keyframe.
     pub last_frame: u32,
 }
@@ -315,6 +322,43 @@ impl Motion {
             motion.lights.clear();
             motion.last_frame = model_frame;
         }
+        // What follows is read where it can be: a file that ends oddly
+        // here is still the motion it was before these were written.
+        let staged_frame = motion.last_frame;
+        let mut switches = || -> Result<(), String> {
+            // The self-shadow's keyframes, which are not read.
+            if !reader.0.is_empty() {
+                let count = reader.count(9)?;
+                reader.take(count * 9)?;
+            }
+            // Then what shows a model and switches its IK: a frame, whether
+            // the model is shown, and each IK bone with whether it is on.
+            if !reader.0.is_empty() {
+                for _ in 0..reader.count(9)? {
+                    let frame = reader.u32()?;
+                    let shown = reader.take(1)?[0] != 0;
+                    motion.last_frame = motion.last_frame.max(frame);
+                    motion.shows.push((frame, shown));
+                    for _ in 0..reader.count(IK_NAME + 1)? {
+                        // As a bone's keyframes cut its name.
+                        let mut name = field(reader.take(IK_NAME)?).to_vec();
+                        name.truncate(BONE_NAME);
+                        let on = reader.take(1)?[0] != 0;
+                        motion.iks.entry(name).or_default().push((frame, on));
+                    }
+                }
+            }
+            Ok(())
+        };
+        if switches().is_err() {
+            motion.iks.clear();
+            motion.shows.clear();
+            motion.last_frame = staged_frame;
+        }
+        motion.shows.sort_by_key(|key| key.0);
+        for keys in motion.iks.values_mut() {
+            keys.sort_by_key(|key| key.0);
+        }
         motion.cameras.sort_by_key(|key| key.frame);
         motion.lights.sort_by_key(|key| key.frame);
         for keys in motion.bones.values_mut() {
@@ -444,6 +488,25 @@ impl Motion {
             },
         )
     }
+
+    /// Whether the IK of the bone a VMD calls `name` is on at `frame`;
+    /// `None` in a motion that does not switch it.
+    pub fn ik(&self, name: &[u8], frame: f64) -> Option<bool> {
+        stepped(self.iks.get(name)?, frame)
+    }
+
+    /// Whether the model is shown at `frame`; `None` in a motion that
+    /// does not say.
+    pub fn shown(&self, frame: f64) -> Option<bool> {
+        stepped(&self.shows, frame)
+    }
+}
+
+/// What `keys`, in frame order, say at `frame`: each from its own frame
+/// on, and the first before it.
+fn stepped(keys: &[(u32, bool)], frame: f64) -> Option<bool> {
+    let next = keys.partition_point(|key| f64::from(key.0) <= frame);
+    keys.get(next.saturating_sub(1)).map(|key| key.1)
 }
 
 /// A VPD pose: what it gives each bone it names, by the bone's name.
@@ -534,6 +597,29 @@ pub(crate) mod fixtures {
             bytes.extend(field(name));
             bytes.extend(frame.to_le_bytes());
             bytes.extend(weight.to_le_bytes());
+        }
+        bytes
+    }
+
+    /// A switch's keyframe: its frame, whether the model is shown, and
+    /// each IK bone with whether its IK is on.
+    pub(crate) type Switch<'a> = (u32, bool, &'a [(&'a str, bool)]);
+
+    /// `bytes` (a VMD's, from `vmd`) with no camera, light, or self-shadow
+    /// keyframes, then the keyframes that show a model and switch its IK.
+    pub(crate) fn switched(mut bytes: Vec<u8>, keys: &[Switch]) -> Vec<u8> {
+        bytes.extend([0; 12]);
+        bytes.extend((keys.len() as u32).to_le_bytes());
+        for (frame, shown, iks) in keys {
+            bytes.extend(frame.to_le_bytes());
+            bytes.push(u8::from(*shown));
+            bytes.extend((iks.len() as u32).to_le_bytes());
+            for (name, on) in *iks {
+                let mut field = shift_jis(name);
+                field.resize(20, 0);
+                bytes.extend(field);
+                bytes.push(u8::from(*on));
+            }
         }
         bytes
     }
@@ -639,6 +725,38 @@ mod tests {
         assert_eq!(shift_jis(name).len(), 16);
         let motion = Motion::read(&vmd(name, &[(0, [1.0, 2.0, 3.0], 0.0, LINEAR)])).unwrap();
         assert!(motion.bone(&vmd_name(name), 0.0).is_some());
+    }
+
+    #[test]
+    fn a_motion_switches_ik_and_shows_the_model_by_steps() {
+        let bytes = fixtures::switched(
+            fixtures::vmd(&[("頭", 0, [0.0; 3], 0.0)], &[]),
+            &[
+                (10, true, &[("左足ＩＫ", false), ("右足ＩＫ", true)]),
+                (20, false, &[("左足ＩＫ", true), ("右足ＩＫ", true)]),
+            ],
+        );
+        let motion = Motion::read(&bytes).unwrap();
+        let left = vmd_name("左足ＩＫ");
+        // The first keyframe's before it, then each from its frame on.
+        assert_eq!(motion.ik(&left, 0.0), Some(false));
+        assert_eq!(motion.ik(&left, 19.9), Some(false));
+        assert_eq!(motion.ik(&left, 20.0), Some(true));
+        assert_eq!(motion.ik(&vmd_name("右足ＩＫ"), 15.0), Some(true));
+        assert_eq!(motion.ik(&vmd_name("左つま先ＩＫ"), 15.0), None);
+        assert_eq!(motion.shown(15.0), Some(true));
+        assert_eq!(motion.shown(25.0), Some(false));
+        assert_eq!(motion.last_frame, 20);
+        // A motion without these keyframes says nothing.
+        let plain = fixtures::motion(&[("頭", 0, [0.0; 3], 0.0)], &[]);
+        assert_eq!(plain.ik(&left, 0.0), None);
+        assert_eq!(plain.shown(0.0), None);
+        // Nor does one whose keyframes of this kind are cut short: the
+        // rest of it is read.
+        let cut = Motion::read(&bytes[..bytes.len() - 5]).unwrap();
+        assert_eq!(cut.ik(&left, 0.0), None);
+        assert_eq!(cut.shown(15.0), None);
+        assert!(cut.bone(&vmd_name("頭"), 0.0).is_some());
     }
 
     #[test]

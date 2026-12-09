@@ -222,6 +222,12 @@ impl Skeleton {
     /// Every bone's transform in the model, for `poses` (one per bone):
     /// the bones not marked "after physics", then those that are.
     pub fn evaluate(&self, poses: &[BonePose]) -> Vec<Mat4> {
+        self.evaluate_with(poses, &[])
+    }
+
+    /// As `evaluate`, with the IK of each bone that `ik_off` marks left
+    /// unsolved: its links keep the turns `poses` give them.
+    pub fn evaluate_with(&self, poses: &[BonePose], ik_off: &[bool]) -> Vec<Mat4> {
         let mut states: Vec<State> = (0..self.bones.len())
             .map(|bone| State {
                 pose: poses.get(bone).copied().unwrap_or_default(),
@@ -233,7 +239,7 @@ impl Skeleton {
             })
             .collect();
         for after_physics in [false, true] {
-            self.deform(&mut states, after_physics);
+            self.deform(&mut states, after_physics, ik_off);
         }
         states.iter().map(|state| state.global).collect()
     }
@@ -244,7 +250,7 @@ impl Skeleton {
         global * Mat4::from_translation(-self.bones[bone].position)
     }
 
-    fn deform(&self, states: &mut [State], after_physics: bool) {
+    fn deform(&self, states: &mut [State], after_physics: bool, ik_off: &[bool]) {
         let mine = |bone: &usize| self.bones[*bone].after_physics == after_physics;
         for &bone in self.order.iter().filter(|bone| mine(bone)) {
             self.update_local(states, bone);
@@ -259,7 +265,8 @@ impl Skeleton {
                 self.update_append(states, bone);
                 self.update_global(states, bone);
             }
-            if let Some(ik) = &self.bones[bone].ik {
+            let off = ik_off.get(bone).copied().unwrap_or(false);
+            if let (Some(ik), false) = (&self.bones[bone].ik, off) {
                 self.solve(states, bone, ik);
                 self.update_global(states, bone);
             }
@@ -664,6 +671,32 @@ mod tests {
             let thigh = place(&globals[1]).distance(place(&globals[0]));
             assert!((thigh - 1.005).abs() < 1e-3, "{thigh}");
         }
+    }
+
+    #[test]
+    fn ik_that_is_off_leaves_the_leg_as_the_motion_has_it() {
+        let skeleton = leg();
+        let mut poses = vec![BonePose::default(); 4];
+        poses[3].translation = Vec3::new(0.0, 0.5, 0.0);
+        poses[0].rotation = Quat::from_rotation_x(0.25);
+        // The IK bone is the fourth.
+        let off = skeleton.evaluate_with(&poses, &[false, false, false, true]);
+        let thigh_only = {
+            let mut poses = poses.clone();
+            poses[3].translation = Vec3::ZERO;
+            skeleton.evaluate_with(&poses, &[false, false, false, true])
+        };
+        // The ankle is where the thigh's own turn puts it, wherever the
+        // IK bone is.
+        assert_eq!(place(&off[2]), place(&thigh_only[2]));
+        assert!(place(&off[2]).distance(place(&off[3])) > 0.1);
+        // On, as without saying.
+        assert_eq!(
+            skeleton.evaluate_with(&poses, &[]),
+            skeleton.evaluate(&poses)
+        );
+        let on = skeleton.evaluate(&poses);
+        assert!(place(&on[2]).distance(place(&on[3])) < 0.02);
     }
 
     #[test]

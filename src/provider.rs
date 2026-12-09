@@ -115,6 +115,23 @@ impl Animated {
         poses
     }
 
+    /// For each bone, whether the motions have its IK off `seconds` in.
+    fn ik_off(&self, playing: &Playing, seconds: f64) -> Vec<bool> {
+        let seconds = seconds.max(0.0);
+        self.names
+            .iter()
+            .map(|(_, vmd)| layers::ik(&self.motions, &playing.placed, vmd, seconds) == Some(false))
+            .collect()
+    }
+
+    /// Every bone's transform under what is `playing`, `seconds` in.
+    fn globals(&self, playing: &Playing, seconds: f64) -> Vec<glam::Mat4> {
+        self.skeleton.evaluate_with(
+            &self.poses(playing, seconds),
+            &self.ik_off(playing, seconds),
+        )
+    }
+
     /// Each morph's weight `seconds` in: what the motions key, then what
     /// `set` gives, and a group morph's share added to each morph it
     /// groups.
@@ -244,7 +261,7 @@ fn simulated(animated: &Arc<Animated>, placed: &Arc<Playing>) -> Option<Stepper<
     let build: Build = {
         let (animated, placed) = (Arc::clone(animated), Arc::clone(placed));
         Box::new(move || {
-            let globals = animated.skeleton.evaluate(&animated.poses(&placed, 0.0));
+            let globals = animated.globals(&placed, 0.0);
             animated.rig.build(&globals)
         })
     };
@@ -254,9 +271,7 @@ fn simulated(animated: &Arc<Animated>, placed: &Arc<Playing>) -> Option<Stepper<
         let (animated, placed) = (Arc::clone(animated), Arc::clone(placed));
         Box::new(move |world, step| {
             let seconds = Animated::time_of(step + 1);
-            let globals = animated
-                .skeleton
-                .evaluate(&animated.poses(&placed, seconds));
+            let globals = animated.globals(&placed, seconds);
             animated.rig.drive(world, &globals);
         })
     };
@@ -457,6 +472,28 @@ impl ContentProvider for MmdProvider {
         }];
         notices.extend(scene.notices.iter().cloned());
         notices.extend(unseen);
+        // The morphs a mouth and a blink move unless the composition
+        // names others: a frame cannot say that one is missing.
+        let lacks = |name: &str| !model.morphs.iter().any(|morph| morph.name == name);
+        let vowels: Vec<&str> = ["あ", "い", "う", "え", "お"]
+            .into_iter()
+            .filter(|vowel| lacks(vowel))
+            .collect();
+        if !vowels.is_empty() {
+            notices.push(Notice {
+                level: NoticeLevel::Info,
+                message: format!(
+                    "the model has no morph {}: `mouth` and `lipSync` leave those vowels out unless `vowelMorphs` names the model's own",
+                    vowels.join(", ")
+                ),
+            });
+        }
+        if lacks("まばたき") {
+            notices.push(Notice {
+                level: NoticeLevel::Info,
+                message: "the model has no morph まばたき: `blink` does nothing unless `blinkMorph` names the one that shuts its eyes".to_owned(),
+            });
+        }
 
         let names: Vec<(String, Vec<u8>)> = model
             .bones
@@ -616,16 +653,16 @@ impl ContentProvider for MmdProvider {
                 }
             }
         }
-        let mut globals = animated.skeleton.evaluate(&poses);
+        let mut globals = animated
+            .skeleton
+            .evaluate_with(&poses, &animated.ik_off(&placed, time));
         let simulate = data.get("physics").and_then(Value::as_bool) != Some(false);
         if let (Some(physics), true) = (loaded.runs[0].physics.as_mut(), simulate) {
             // The last whole step at or before the frame.
             let steps =
                 PREROLL.saturating_add((time / STEP).floor().min(f64::from(u32::MAX / 2)) as u32);
             let world = physics.run_to(steps);
-            let stepped = animated
-                .skeleton
-                .evaluate(&animated.poses(&placed, Animated::time_of(steps)));
+            let stepped = animated.globals(&placed, Animated::time_of(steps));
             globals = animated
                 .rig
                 .carry(&animated.skeleton, world, &stepped, &globals);
@@ -682,7 +719,15 @@ impl ContentProvider for MmdProvider {
             shadow: space.is_none()
                 && data.get("selfShadow").and_then(Value::as_bool) == Some(true),
         };
-        Ok(scene::frame(&loaded.scene, time, skins, &weights, &staging).into())
+        let mut frame = scene::frame(&loaded.scene, time, skins, &weights, &staging);
+        // A motion may hide the model, as MikuMikuDance's "表示" does.
+        let playing = &loaded.runs[0].playing;
+        if layers::shown(&animated.motions, &playing.placed, time) == Some(false) {
+            for draw in &mut frame.draws {
+                draw.visible = false;
+            }
+        }
+        Ok(frame.into())
     }
 }
 
@@ -1017,6 +1062,59 @@ mod tests {
         assert_eq!(
             member(json!({ "light": { "direction": [0, -1, 0] } })),
             (false, true)
+        );
+    }
+
+    #[test]
+    fn a_motion_switches_ik_off_and_hides_the_model() {
+        use crate::motion::fixtures::switched;
+        let folder = Folder::new("switches");
+        // The left leg's IK bone lifted, with its IK on, then off, and the
+        // model hidden from the second on.
+        let lifted = || vmd(&[("左足ＩＫ", 0, [0.0, 2.0, -1.0], 0.0)], &[]);
+        std::fs::write(folder.0.join("on.vmd"), lifted()).unwrap();
+        let off = switched(
+            lifted(),
+            &[
+                (0, true, &[("左足ＩＫ", false)]),
+                (30, false, &[("左足ＩＫ", false)]),
+            ],
+        );
+        std::fs::write(folder.0.join("off.vmd"), off).unwrap();
+        let frame = |file: &str, time: f64| {
+            let (mut provider, model) = opened(&folder, &[("motion0", file)]);
+            scene(&mut provider, model, time, json!({ "physics": false }))
+        };
+        // The ankle is the sample's sixth bone, the knee its fifth.
+        let (on, off) = (frame("on.vmd", 0.0), frame("off.vmd", 0.0));
+        assert_ne!(on.skins[0][4], scene::skin(glam::Mat4::IDENTITY));
+        assert_eq!(off.skins[0][4], scene::skin(glam::Mat4::IDENTITY));
+        assert_eq!(off.skins[0][5], scene::skin(glam::Mat4::IDENTITY));
+        assert!(off.draws.iter().any(|draw| draw.visible));
+        assert!(frame("off.vmd", 1.0).draws.iter().all(|draw| !draw.visible));
+        assert!(frame("on.vmd", 1.0).draws.iter().any(|draw| draw.visible));
+    }
+
+    #[test]
+    fn the_morphs_a_mouth_and_a_blink_need_are_noticed_when_missing() {
+        // The sample has `まばたき` and `あ`, and no other vowel.
+        let folder = Folder::new("names");
+        let mut provider = MmdProvider::default();
+        let opened = provider.open(PLUGIN, &folder.assets(&[])).unwrap();
+        let notice = opened
+            .notices
+            .iter()
+            .find(|notice| notice.message.contains("vowelMorphs"))
+            .expect("a notice about the mouth's morphs");
+        for missing in ["い", "う", "え", "お"] {
+            assert!(notice.message.contains(missing), "{}", notice.message);
+        }
+        assert!(!notice.message.contains("あ"), "{}", notice.message);
+        assert!(
+            !opened
+                .notices
+                .iter()
+                .any(|notice| notice.message.contains("blinkMorph"))
         );
     }
 

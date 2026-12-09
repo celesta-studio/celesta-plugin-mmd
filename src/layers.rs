@@ -90,6 +90,36 @@ pub fn morph(clips: &[Motion], placed: &[Placed], name: &[u8], seconds: f64) -> 
     weight
 }
 
+/// What `read` gives of the latest motion that says, `seconds` in: a
+/// switch is whole, so a fade does not blend it.
+fn switched(
+    clips: &[Motion],
+    placed: &[Placed],
+    seconds: f64,
+    read: impl Fn(&Motion, f64) -> Option<bool>,
+) -> Option<bool> {
+    placed
+        .iter()
+        .filter_map(|entry| {
+            let clip = clips.get(entry.clip)?;
+            let (frame, _) = entry.read(clip, seconds)?;
+            read(clip, frame)
+        })
+        .next_back()
+}
+
+/// Whether the motions have the IK of the bone a VMD calls `name` on,
+/// `seconds` in; `None` when none of them switches it.
+pub fn ik(clips: &[Motion], placed: &[Placed], name: &[u8], seconds: f64) -> Option<bool> {
+    switched(clips, placed, seconds, |clip, frame| clip.ik(name, frame))
+}
+
+/// Whether the motions show the model, `seconds` in; `None` when none of
+/// them says.
+pub fn shown(clips: &[Motion], placed: &[Placed], seconds: f64) -> Option<bool> {
+    switched(clips, placed, seconds, Motion::shown)
+}
+
 /// The motions as a frame's data places them (`motions`: each a `clip`,
 /// one of `names`, with `from` and `fadeIn` in seconds and `loop`); every
 /// clip from the start when the data does not say.
@@ -260,6 +290,41 @@ mod tests {
         // A motion of one keyframe has nothing to repeat.
         let still = [motion(&[("頭", 0, [4.0, 0.0, 0.0], 0.0)], &[])];
         assert_eq!(x(&still, &looped, "頭", 9.0), Some(4.0));
+    }
+
+    #[test]
+    fn the_latest_motion_that_switches_says() {
+        use crate::motion::fixtures::{switched, vmd};
+        let name = vmd_name("左足ＩＫ");
+        let body = Motion::read(&switched(
+            vmd(&[("頭", 0, [0.0; 3], 0.0)], &[]),
+            &[(0, true, &[("左足ＩＫ", false)])],
+        ))
+        .unwrap();
+        let plain = motion(&[("頭", 0, [0.0; 3], 0.0)], &[]);
+        let other = Motion::read(&switched(
+            vmd(&[("頭", 0, [0.0; 3], 0.0)], &[]),
+            &[(0, false, &[("左足ＩＫ", true)])],
+        ))
+        .unwrap();
+        let clips = [body, plain, other];
+        // A later motion that does not switch leaves the earlier one's.
+        let placed = [at(0, 0.0), at(1, 0.0)];
+        assert_eq!(ik(&clips, &placed, &name, 1.0), Some(false));
+        assert_eq!(shown(&clips, &placed, 1.0), Some(true));
+        // One that does takes over from its start, whole while it fades.
+        let placed = [
+            at(0, 0.0),
+            Placed {
+                fade_in: 4.0,
+                ..at(2, 2.0)
+            },
+        ];
+        assert_eq!(ik(&clips, &placed, &name, 1.9), Some(false));
+        assert_eq!(ik(&clips, &placed, &name, 2.0), Some(true));
+        assert_eq!(shown(&clips, &placed, 2.0), Some(false));
+        assert_eq!(ik(&clips, &[at(1, 0.0)], &name, 0.0), None);
+        assert_eq!(shown(&clips, &[at(1, 0.0)], 0.0), None);
     }
 
     #[test]
