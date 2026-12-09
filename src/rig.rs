@@ -12,6 +12,9 @@ use glam::{EulerRot, Mat4, Quat, Vec3};
 /// A position and Euler angles as a PMX file gives them. MikuMikuDance
 /// turns about Y, then X, then Z.
 fn placed(position: [f32; 3], rotation: [f32; 3]) -> Mat4 {
+    // Models are found with angles that are not numbers, which
+    // MikuMikuDance reads as no turn.
+    let rotation = rotation.map(|angle| if angle.is_finite() { angle } else { 0.0 });
     let turn = Quat::from_euler(EulerRot::YXZ, rotation[1], rotation[0], rotation[2]);
     Mat4::from_rotation_translation(turn, Vec3::from(position))
 }

@@ -5,7 +5,8 @@
 //
 // Slot 0 is the material's texture, slot 1 its sphere map, slot 2 its
 // toon ramp; an empty slot samples white. Attribute stream 0 is the
-// vertex's additional UV 1, which a sub-texture sphere map is read with.
+// vertex's additional UV 1, which a sub-texture sphere map is read with;
+// stream 1's `x` is the vertex's edge scale.
 
 struct Params {
     // The diffuse colour, and the material's alpha.
@@ -15,9 +16,29 @@ struct Params {
     ambient: vec4f,
     // The specular colour; `w`: its power, 0 for none.
     specular: vec4f,
-    // `x`: 1 with a toon ramp, else 0.
+    // `x`: 1 with a toon ramp, else 0. `y`: the edge's size.
     flags: vec4f,
+    // The edge's colour and alpha.
+    edge: vec4f,
 };
+
+// The canvas height an edge of size 1 is one pixel wide at.
+const EDGE_HEIGHT: f32 = 1080.0;
+
+// The edge: the model's back faces, pushed out along where each vertex's
+// normal points on screen by the edge's size, so that they show around the
+// front faces as an outline of even width.
+fn material_outline_vertex(vertex: Vertex) -> VertexOffset {
+    let seen = (frame.view * vec4f(vertex.normal, 0.0)).xy;
+    let along = seen / max(length(seen), 1e-6);
+    let width = 2.0 * params.flags.y * vertex.attributes[1].x / EDGE_HEIGHT;
+    let offset = along * width * vec2f(frame.height_over_width, 1.0) * vertex.clip.w;
+    return VertexOffset(vec3f(0.0), offset);
+}
+
+fn material_outline_fragment(fragment: Fragment) -> vec4f {
+    return vec4f(params.edge.rgb, params.edge.a * params.diffuse.a);
+}
 
 fn material_fragment(fragment: Fragment) -> vec4f {
     // A face seen from behind is lit as its back.

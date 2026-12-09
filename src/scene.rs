@@ -12,8 +12,8 @@ use celesta_plugin::scene::ColorOutput;
 use celesta_plugin::{
     AlphaMode, Camera, ColorSpace, CustomMaterial, DirectionalLight, DrawInfo, DrawState,
     EmptyTexel, Filter, Geometry, Lights, Material, MaterialKind, MorphTarget, Notice, NoticeLevel,
-    Projection, Sampler, SceneFrame, SceneModel, SceneShader, SceneTexture, ShaderTexture, Skin,
-    TextureSource, Wrap,
+    OutlinePass, Projection, Sampler, SceneDeformer, SceneFrame, SceneModel, SceneShader,
+    SceneTexture, ShaderTexture, Skin, TextureSource, Wrap,
 };
 use glam::{Mat4, Vec3};
 use std::collections::HashMap;
@@ -30,6 +30,14 @@ const CANVAS: [f32; 2] = [1920.0, 1080.0];
 const FOV: f32 = 30.0 * std::f32::consts::PI / 180.0;
 
 const SHADER: &str = include_str!("mmd.wgsl");
+
+const SDEF: &str = include_str!("sdef.wgsl");
+
+/// The most bytes of morph targets a model's geometries are given: each
+/// target is an offset for every vertex of its geometry, so a file may
+/// ask for far more than it holds. Morphs past this are left out, with a
+/// notice.
+const MORPH_BUDGET: usize = 256 << 20;
 
 /// MikuMikuDance's shared toon ramps, `toon01` to `toon10`
 /// (`toons/README.md`).
@@ -77,6 +85,8 @@ pub struct Shading {
     pub ambient: [f32; 3],
     pub specular: [f32; 3],
     pub specular_power: f32,
+    pub edge_color: [f32; 4],
+    pub edge_size: f32,
     /// 0 none, 1 multiply, 2 add, 3 a sub-texture.
     sphere_mode: f32,
     toon: bool,
@@ -105,9 +115,13 @@ impl Shading {
             sb,
             self.specular_power,
             toon,
+            self.edge_size,
             0.0,
             0.0,
-            0.0,
+            self.edge_color[0],
+            self.edge_color[1],
+            self.edge_color[2],
+            self.edge_color[3],
         ]
         .iter()
         .flat_map(|value: &f32| value.to_le_bytes())
@@ -191,6 +205,32 @@ fn blend(skinning: &Skinning) -> ([u16; 4], [f32; 4]) {
     }
 }
 
+/// The deformer's three streams for a vertex: for an SDEF vertex its
+/// centre (with 1 in `w`) and the two points its bones carry, in Celesta's
+/// space; zeros for any other.
+fn sdef_streams(skinning: &Skinning) -> [[f32; 4]; 3] {
+    let Skinning::Sdef {
+        weight, c, r0, r1, ..
+    } = *skinning
+    else {
+        return [[0.0; 4]; 3];
+    };
+    let (c, r0, r1) = (Vec3::from(c), Vec3::from(r0), Vec3::from(r1));
+    if !(c.is_finite() && r0.is_finite() && r1.is_finite() && weight.is_finite()) {
+        return [[0.0; 4]; 3];
+    }
+    // As MikuMikuDance (and saba after it) reads C, R0, and R1.
+    let between = r0 * weight + r1 * (1.0 - weight);
+    let carried = |r: Vec3| point(((c + (c + r - between)) * 0.5).to_array());
+    let [x, y, z] = point(c.to_array());
+    let (p0, p1) = (carried(r0), carried(r1));
+    [
+        [x, y, z, 1.0],
+        [p0[0], p0[1], p0[2], 0.0],
+        [p1[0], p1[1], p1[2], 0.0],
+    ]
+}
+
 /// `model`, whose textures are found under `folder`.
 pub fn build(model: &pmx::Model, folder: &Path) -> Scene {
     let mut notices = Vec::new();
@@ -272,10 +312,14 @@ pub fn build(model: &pmx::Model, folder: &Path) -> Scene {
         // The vertices this material's triangles use, in the order they
         // are first used.
         let mut remap: HashMap<u32, u32> = HashMap::new();
+        // Whether any vertex deforms spherically, and each vertex's
+        // streams for the deformer when one does.
+        let mut spherical = false;
+        let mut streams: [Vec<[f32; 4]>; 3] = Default::default();
         let mut geometry = Geometry {
             joints: Some(Vec::new()),
             weights: Some(Vec::new()),
-            attributes: vec![Vec::new()],
+            attributes: vec![Vec::new(), Vec::new()],
             ..Geometry::default()
         };
         for triangle in indices.as_chunks::<3>().0 {
@@ -296,10 +340,21 @@ pub fn build(model: &pmx::Model, folder: &Path) -> Scene {
                     geometry.joints.as_mut().expect("made above").push(joints);
                     geometry.weights.as_mut().expect("made above").push(weights);
                     geometry.attributes[0].push(from.additional_uvs[0]);
+                    geometry.attributes[1].push([from.edge_scale, 0.0, 0.0, 0.0]);
+                    let sdef = sdef_streams(&from.skinning);
+                    spherical |= sdef[0][3] == 1.0;
+                    for (stream, value) in streams.iter_mut().zip(sdef) {
+                        stream.push(value);
+                    }
                     next
                 });
                 geometry.indices.push(index);
             }
+        }
+
+        if spherical {
+            geometry.deformer = Some(0);
+            geometry.deformer_streams = streams.into();
         }
 
         let toon = match material.toon {
@@ -323,6 +378,8 @@ pub fn build(model: &pmx::Model, folder: &Path) -> Scene {
             ambient: material.ambient,
             specular: material.specular,
             specular_power: material.specular_power,
+            edge_color: material.edge_color,
+            edge_size: material.edge_size,
             sphere_mode: mode,
             toon: toon.is_some(),
             drawn: count > 0,
@@ -341,7 +398,8 @@ pub fn build(model: &pmx::Model, folder: &Path) -> Scene {
                 shader: 0,
                 params: shading.params(),
                 textures: vec![base, sphere, toon],
-                outline: None,
+                // The edge: the back faces pushed out, behind the surface.
+                outline: (material.edge && material.edge_size > 0.0).then(OutlinePass::default),
                 requires_tangents: false,
             }),
         });
@@ -359,7 +417,13 @@ pub fn build(model: &pmx::Model, folder: &Path) -> Scene {
     // targets of each geometry they touch; a geometry keeps only those.
     let mut targets: Vec<Vec<usize>> = vec![Vec::new(); geometries.len()];
     let mut material_morphs = Vec::new();
+    let mut morph_bytes = 0_usize;
+    let mut left_out = 0_usize;
     for (index, morph) in model.morphs.iter().enumerate() {
+        if morph_bytes > MORPH_BUDGET && !matches!(morph.offsets, pmx::MorphOffsets::Material(_)) {
+            left_out += 1;
+            continue;
+        }
         match &morph.offsets {
             pmx::MorphOffsets::Vertex(offsets) => {
                 for (geometry, remap) in geometries.iter_mut().zip(&remaps) {
@@ -423,8 +487,17 @@ pub fn build(model: &pmx::Model, folder: &Path) -> Scene {
         for (geometry, targets) in geometries.iter().zip(&mut targets) {
             if geometry.targets.len() > targets.len() {
                 targets.push(index);
+                // As Celesta keeps a target: a position for every vertex,
+                // and more for texture coordinates.
+                morph_bytes = morph_bytes.saturating_add(geometry.positions.len() * 16);
             }
         }
+    }
+    if left_out > 0 {
+        notices.push(warning(format!(
+            "{left_out} morphs are left out: the model's morphs take more than {} MiB",
+            MORPH_BUDGET >> 20
+        )));
     }
     if !least.iter().chain(&greatest).all(|value| value.is_finite()) {
         (least, greatest) = ([-1.0, 0.0, -1.0], [1.0, 1.6, 1.0]);
@@ -445,12 +518,16 @@ pub fn build(model: &pmx::Model, folder: &Path) -> Scene {
             name: Some("mmd".to_owned()),
             wgsl: SHADER.to_owned(),
             textures: vec![white("texture"), white("sphere"), white("toon")],
-            attributes: 1,
+            attributes: 2,
         }],
         materials,
         draws,
         color_output: ColorOutput::Encoded,
-        deformers: Vec::new(),
+        deformers: vec![SceneDeformer {
+            name: Some("sdef".to_owned()),
+            wgsl: SDEF.to_owned(),
+            streams: 3,
+        }],
     };
     Scene {
         model: scene,

@@ -133,14 +133,13 @@ impl<B: Fn() -> World, D: Fn(&mut World, u32)> Stepper<B, D> {
         // world is: start from the checkpoint.
         if step < self.step || from > self.step {
             self.world = (self.build)();
-            if let Some(checkpoint) = self.checkpoints.get(&from) {
-                if self
+            if let Some(checkpoint) = self.checkpoints.get(&from)
+                && self
                     .world
                     .restore(&checkpoint.bodies, &checkpoint.contacts)
                     .is_err()
-                {
-                    self.world = (self.build)();
-                }
+            {
+                self.world = (self.build)();
             }
             self.step = from;
         }
