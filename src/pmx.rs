@@ -9,6 +9,9 @@
 
 use std::fmt;
 
+#[cfg(test)]
+pub(crate) mod fixtures;
+
 /// Why a file is not a PMX model this reader takes.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PmxError(pub String);
@@ -865,4 +868,476 @@ pub fn read(bytes: &[u8]) -> Result<Model> {
         return bad(format!("rigid body {body} follows a bone the model lacks"));
     }
     Ok(model)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fixtures::{Layout, sample, sample_2_1, write, write_as};
+    use super::*;
+
+    /// Text in UTF-8, and every kind of index a different size from the
+    /// kinds read beside it.
+    const SMALL_VERTICES: Layout = Layout {
+        utf8: true,
+        vertex_index: 1,
+        texture_index: 2,
+        material_index: 4,
+        bone_index: 1,
+        morph_index: 2,
+        body_index: 4,
+    };
+
+    /// The other way about, in UTF-16.
+    const SMALL_MATERIALS: Layout = Layout {
+        utf8: false,
+        vertex_index: 2,
+        texture_index: 4,
+        material_index: 1,
+        bone_index: 4,
+        morph_index: 1,
+        body_index: 2,
+    };
+
+    /// Why `read` refuses `model` once written.
+    fn refusal(model: &Model) -> String {
+        read(&write(model)).unwrap_err().0
+    }
+
+    /// A model with nothing in it: the header's 17 bytes, four empty
+    /// texts, and the nine counts.
+    fn empty() -> Vec<u8> {
+        let bytes = write(&Model {
+            version: 2.0,
+            ..Model::default()
+        });
+        assert_eq!(bytes.len(), 17 + 4 * 4 + 9 * 4);
+        bytes
+    }
+
+    #[test]
+    fn a_written_model_is_read_back_the_same() {
+        for model in [sample(), sample_2_1()] {
+            assert_eq!(read(&write(&model)).unwrap(), model);
+            for utf8 in [false, true] {
+                for size in [1, 2, 4] {
+                    let bytes = write_as(&model, Layout::uniform(utf8, size));
+                    assert_eq!(
+                        read(&bytes).unwrap(),
+                        model,
+                        "PMX {} with {size}-byte indices, UTF-8 {utf8}",
+                        model.version
+                    );
+                }
+            }
+            for layout in [SMALL_VERTICES, SMALL_MATERIALS] {
+                assert_eq!(
+                    read(&write_as(&model, layout)).unwrap(),
+                    model,
+                    "{layout:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn smaller_indices_and_utf8_make_a_smaller_file() {
+        // The layouts are different files, not one file read three times.
+        let model = sample();
+        let wide = write_as(&model, Layout::uniform(false, 4)).len();
+        let narrow = write_as(&model, Layout::uniform(false, 1)).len();
+        assert!(narrow < wide);
+        let model = Model {
+            name_en: "plain".to_owned(),
+            version: 2.0,
+            ..Model::default()
+        };
+        let utf16 = write_as(&model, Layout::uniform(false, 4)).len();
+        let utf8 = write_as(&model, Layout::uniform(true, 4)).len();
+        assert_eq!(utf16 - utf8, 5);
+    }
+
+    #[test]
+    fn the_sample_has_one_of_everything() {
+        let model = sample_2_1();
+        let weighted = |wanted: fn(&Skinning) -> bool| {
+            model.vertices.iter().any(|vertex| wanted(&vertex.skinning))
+        };
+        assert!(weighted(|skinning| matches!(
+            skinning,
+            Skinning::Bdef1 { .. }
+        )));
+        assert!(weighted(|skinning| matches!(
+            skinning,
+            Skinning::Bdef2 { .. }
+        )));
+        assert!(weighted(|skinning| matches!(
+            skinning,
+            Skinning::Bdef4 { .. }
+        )));
+        assert!(weighted(|skinning| matches!(
+            skinning,
+            Skinning::Sdef { .. }
+        )));
+        assert!(weighted(|skinning| matches!(
+            skinning,
+            Skinning::Qdef { .. }
+        )));
+        let morphed = |wanted: fn(&MorphOffsets) -> bool| {
+            model.morphs.iter().any(|morph| wanted(&morph.offsets))
+        };
+        assert!(morphed(|offsets| matches!(offsets, MorphOffsets::Group(_))));
+        assert!(morphed(|offsets| matches!(
+            offsets,
+            MorphOffsets::Vertex(_)
+        )));
+        assert!(morphed(|offsets| matches!(offsets, MorphOffsets::Bone(_))));
+        assert!(morphed(|offsets| matches!(
+            offsets,
+            MorphOffsets::Uv { channel: 0, .. }
+        )));
+        assert!(morphed(|offsets| matches!(
+            offsets,
+            MorphOffsets::Uv { channel: 1, .. }
+        )));
+        assert!(morphed(|offsets| matches!(
+            offsets,
+            MorphOffsets::Material(_)
+        )));
+        assert!(morphed(|offsets| matches!(offsets, MorphOffsets::Flip(_))));
+        assert!(morphed(|offsets| matches!(offsets, MorphOffsets::Impulse)));
+        for name in ["まばたき", "あ"] {
+            let morph = model.morphs.iter().find(|morph| morph.name == name);
+            assert!(matches!(
+                morph.map(|morph| &morph.offsets),
+                Some(MorphOffsets::Vertex(_))
+            ));
+        }
+        let boned = |wanted: fn(&Bone) -> bool| model.bones.iter().any(wanted);
+        assert!(boned(|bone| bone.ik.is_some()));
+        assert!(boned(|bone| bone.append.is_some()));
+        assert!(boned(|bone| bone.fixed_axis.is_some()));
+        assert!(boned(|bone| bone.local_axes.is_some()));
+        assert!(boned(|bone| bone.external_parent.is_some()));
+        assert!(boned(|bone| matches!(bone.tail, Tail::Bone(_))));
+        assert!(boned(|bone| matches!(bone.tail, Tail::Offset(_))));
+        // Every vertex is drawn, and the materials draw every triangle.
+        for vertex in 0..model.vertices.len() as u32 {
+            assert!(model.indices.contains(&vertex));
+        }
+        let drawn: u32 = model
+            .materials
+            .iter()
+            .map(|material| material.index_count)
+            .sum();
+        assert_eq!(drawn as usize, model.indices.len());
+    }
+
+    #[test]
+    fn soft_bodies_are_noticed_and_not_read() {
+        let mut model = sample_2_1();
+        model.soft_bodies = true;
+        assert!(read(&write(&model)).unwrap().soft_bodies);
+        // PMX 2.0 has none to count.
+        model.version = 2.0;
+        assert!(!read(&write(&model)).unwrap().soft_bodies);
+    }
+
+    #[test]
+    fn what_is_not_a_pmx_is_refused() {
+        assert!(read(b"").is_err());
+        assert!(read(b"PMX").is_err());
+        assert!(
+            read(b"Pmd\0\0\x80\x3f a model of another format")
+                .unwrap_err()
+                .0
+                .contains("not a PMX file")
+        );
+        let mut bytes = write(&sample());
+        bytes[..4].copy_from_slice(b"pmx ");
+        assert!(read(&bytes).unwrap_err().0.contains("not a PMX file"));
+    }
+
+    #[test]
+    fn other_versions_are_refused() {
+        for version in [1.0_f32, 1.9, 2.2, 3.0, f32::NAN] {
+            let mut model = sample();
+            model.version = version;
+            assert!(refusal(&model).contains("PMX version"), "version {version}");
+        }
+    }
+
+    #[test]
+    fn a_header_that_says_what_pmx_cannot_is_refused() {
+        let bytes = write(&sample());
+        let with = |at: usize, value: u8| {
+            let mut bytes = bytes.clone();
+            bytes[at] = value;
+            read(&bytes).unwrap_err().0
+        };
+        assert!(with(8, 7).contains("7 header fields"));
+        assert!(with(9, 2).contains("text encoding 2"));
+        assert!(with(10, 5).contains("5 additional UVs"));
+        for (field, what) in [
+            "vertex",
+            "texture",
+            "material",
+            "bone",
+            "morph",
+            "rigid body",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert!(with(11 + field, 3).contains(&format!("{what} indices of 3 bytes")));
+        }
+    }
+
+    #[test]
+    fn a_file_cut_short_is_refused_wherever_it_is_cut() {
+        for layout in [Layout::default(), SMALL_VERTICES] {
+            let bytes = write_as(&sample(), layout);
+            for length in 0..bytes.len() {
+                assert!(
+                    read(&bytes[..length]).is_err(),
+                    "{length} bytes of {}",
+                    bytes.len()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_2_1_file_may_end_before_its_count_of_soft_bodies() {
+        let model = sample_2_1();
+        let bytes = write(&model);
+        let counted = bytes.len() - 4;
+        for length in 0..counted {
+            assert!(
+                read(&bytes[..length]).is_err(),
+                "{length} bytes of {}",
+                bytes.len()
+            );
+        }
+        // The count is read when all four of its bytes are there.
+        for length in counted..=bytes.len() {
+            assert_eq!(read(&bytes[..length]).unwrap(), model);
+        }
+    }
+
+    #[test]
+    fn a_count_the_file_does_not_hold_is_refused() {
+        let bytes = empty();
+        // The model's name, then the counts of vertices, triangle indices,
+        // textures, materials, bones, morphs, display frames, rigid
+        // bodies, and joints.
+        let counts = std::iter::once(17).chain((0..9).map(|count| 33 + 4 * count));
+        for at in counts {
+            for count in [i32::MAX, 1 << 20, -1, i32::MIN] {
+                let mut bytes = bytes.clone();
+                bytes[at..at + 4].copy_from_slice(&count.to_le_bytes());
+                let refusal = read(&bytes).unwrap_err().0;
+                assert!(
+                    refusal.contains(&format!("{count} ")) && refusal.contains("bytes left"),
+                    "{count} at byte {at}: {refusal}"
+                );
+            }
+        }
+        // And inside a section: an IK bone's links, a morph's offsets.
+        let bytes = one_morph();
+        // The links follow the IK's target, iterations, and limit angle.
+        let links = bytes
+            .windows(8)
+            .position(|window| window == [5, 0, 0, 0, 20, 0, 0, 0])
+            .expect("the IK is written")
+            + 12;
+        assert_eq!(bytes[links..links + 4], [2, 0, 0, 0]);
+        for (at, what) in [
+            (links, "IK links"),
+            (morph_offsets(&bytes), "morph offsets"),
+        ] {
+            let mut bytes = bytes.clone();
+            bytes[at..at + 4].copy_from_slice(&i32::MAX.to_le_bytes());
+            let refusal = read(&bytes).unwrap_err().0;
+            assert!(
+                refusal.contains(&format!("{} {what}", i32::MAX)),
+                "{refusal}"
+            );
+        }
+    }
+
+    /// The sample with `まばたき` its only morph, in UTF-8 with four-byte
+    /// indices.
+    fn one_morph() -> Vec<u8> {
+        let mut model = sample();
+        model.morphs.truncate(1);
+        write_as(&model, Layout::uniform(true, 4))
+    }
+
+    /// Where `one_morph` counts its morph's offsets: after the morph's
+    /// English name, its panel, and its kind.
+    fn morph_offsets(bytes: &[u8]) -> usize {
+        let name = b"blink";
+        let at = bytes
+            .windows(name.len())
+            .position(|window| window == name)
+            .expect("the morph's name is written");
+        let count = at + name.len() + 2;
+        assert_eq!(bytes[count - 1..count + 4], [1, 1, 0, 0, 0]);
+        count
+    }
+
+    #[test]
+    fn a_vertex_that_follows_a_bone_the_model_lacks_is_refused() {
+        let mut model = sample();
+        model.vertices[0].skinning = Skinning::Bdef1 { bone: 10 };
+        assert!(refusal(&model).contains("vertex 0 follows bone 10, of 10"));
+        let mut model = sample();
+        model.vertices[2].skinning = Skinning::Bdef4 {
+            bones: [0, 1, 2, 99],
+            weights: [0.25; 4],
+        };
+        assert!(refusal(&model).contains("vertex 2 follows bone 99"));
+        let mut model = sample();
+        model.vertices[3].skinning = Skinning::Bdef2 {
+            bones: [3, 50],
+            weight: 0.5,
+        };
+        assert!(refusal(&model).contains("vertex 3 follows bone 50"));
+    }
+
+    #[test]
+    fn a_vertex_may_follow_no_bone() {
+        let mut model = sample();
+        model.vertices[0].skinning = Skinning::Bdef1 { bone: -1 };
+        assert_eq!(read(&write(&model)).unwrap(), model);
+    }
+
+    #[test]
+    fn a_triangle_of_a_vertex_the_model_lacks_is_refused() {
+        let mut model = sample();
+        model.indices[4] = 5;
+        assert!(refusal(&model).contains("a triangle names vertex 5, of 5"));
+        // A one-byte vertex index is not signed: 255 is a vertex.
+        model.indices[4] = 255;
+        let bytes = write_as(&model, Layout::uniform(false, 1));
+        assert!(read(&bytes).unwrap_err().0.contains("vertex 255"));
+        let mut model = sample();
+        model.indices.pop();
+        assert!(refusal(&model).contains("5 triangle indices"));
+    }
+
+    #[test]
+    fn a_material_with_a_texture_the_model_lacks_is_refused() {
+        let slots: [fn(&mut Material, i32); 3] = [
+            |material, texture| material.texture = texture,
+            |material, texture| material.sphere_texture = texture,
+            |material, texture| material.toon = Toon::Texture(texture),
+        ];
+        for set in slots {
+            for texture in [4, 99, -2] {
+                let mut model = sample();
+                set(&mut model.materials[1], texture);
+                assert!(
+                    refusal(&model).contains(&format!("material 1 uses texture {texture}, of 4"))
+                );
+            }
+            // No texture is −1.
+            let mut model = sample();
+            set(&mut model.materials[1], -1);
+            assert_eq!(read(&write(&model)).unwrap(), model);
+        }
+    }
+
+    #[test]
+    fn materials_that_draw_more_than_the_triangles_are_refused() {
+        let mut model = sample();
+        model.materials[1].index_count = 6;
+        assert!(refusal(&model).contains("the materials draw 9 indices, of 6"));
+        let mut model = sample();
+        model.materials[0].index_count = 4;
+        assert!(refusal(&model).contains("material 0 draws 4 indices"));
+        let mut model = sample();
+        model.materials[0].index_count = u32::MAX - 2;
+        assert!(refusal(&model).contains("material 0 draws -3 indices"));
+        // They may draw fewer.
+        let mut model = sample();
+        model.materials[1].index_count = 0;
+        assert_eq!(read(&write(&model)).unwrap(), model);
+    }
+
+    #[test]
+    fn a_morph_of_a_vertex_the_model_lacks_is_read_as_written() {
+        // Nothing refuses it here: building the scene leaves out the
+        // offsets of vertices it has not got.
+        let mut model = sample();
+        model.morphs[0].offsets = MorphOffsets::Vertex(vec![(99, [0.0, 1.0, 0.0])]);
+        model.morphs[2].offsets = MorphOffsets::Uv {
+            channel: 0,
+            offsets: vec![(99, [0.5; 4])],
+        };
+        assert_eq!(read(&write(&model)).unwrap(), model);
+    }
+
+    #[test]
+    fn a_morph_of_a_kind_pmx_has_not_is_refused() {
+        let mut bytes = one_morph();
+        let kind = morph_offsets(&bytes) - 1;
+        bytes[kind] = 11;
+        assert!(
+            read(&bytes)
+                .unwrap_err()
+                .0
+                .contains("morph `まばたき` is of kind 11")
+        );
+    }
+
+    #[test]
+    fn a_bone_that_names_a_bone_the_model_lacks_is_refused() {
+        let mut model = sample();
+        model.bones[1].parent = 10;
+        assert!(refusal(&model).contains("bone 1 names bone 10, of 10"));
+        let mut model = sample();
+        model.bones[8].append = Some((12, 0.5));
+        assert!(refusal(&model).contains("bone 8 names bone 12"));
+        let mut model = sample();
+        model.bones[6].ik.as_mut().unwrap().target = 40;
+        assert!(refusal(&model).contains("bone 6 names bone 40"));
+        let mut model = sample();
+        model.bones[6].ik.as_mut().unwrap().links[1].bone = 41;
+        assert!(refusal(&model).contains("bone 6 names bone 41"));
+    }
+
+    #[test]
+    fn a_rigid_body_or_joint_that_names_what_the_model_lacks_is_refused() {
+        let mut model = sample();
+        model.rigid_bodies[1].bone = 10;
+        assert!(refusal(&model).contains("rigid body 1 follows a bone the model lacks"));
+        let mut model = sample();
+        model.joints[0].b = 2;
+        assert!(refusal(&model).contains("joint 0 ties rigid body 2, of 2"));
+        // A rigid body may follow no bone.
+        let mut model = sample();
+        model.rigid_bodies[1].bone = -1;
+        assert_eq!(read(&write(&model)).unwrap(), model);
+    }
+
+    #[test]
+    fn no_changed_count_or_index_makes_the_reader_panic() {
+        // Every four bytes of the file in turn hold a count too great, a
+        // negative one, and a small wrong one. Whether the file is still
+        // read does not matter; that the reader returns does.
+        for (model, layout) in [
+            (sample_2_1(), Layout::default()),
+            (sample(), SMALL_VERTICES),
+        ] {
+            let bytes = write_as(&model, layout);
+            for at in 0..bytes.len() - 3 {
+                for value in [i32::MAX, -1, 0x0101_0101, 0] {
+                    let mut bytes = bytes.clone();
+                    bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+                    let _ = read(&bytes);
+                }
+            }
+        }
+    }
 }
