@@ -87,7 +87,9 @@ fn material_fragment(fragment: Fragment) -> vec4f {
     // reaches, that colour times the ramp's darkest where it does not,
     // and a short ramp of its own where the surface turns away.
     let ramped = select(lit, lit * toon, has_toon) + specular;
-    let reached = min(clamp(facing * 3.0, 0.0, 1.0), shadow_visibility(fragment.position));
+    // A surface without a ramp has no turning away to shade.
+    let seen_by_light = shadow_visibility(fragment.position);
+    let reached = select(seen_by_light, min(clamp(facing * 3.0, 0.0, 1.0), seen_by_light), has_toon);
     let shadowed = mix(select(lit, lit * toon_dark, has_toon), lit + specular, reached);
     let color = select(ramped, shadowed, shadow_exists());
 
