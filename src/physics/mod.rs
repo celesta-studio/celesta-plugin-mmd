@@ -2,8 +2,11 @@
 //! (`build.rs`), behind a C API of the plugin's own (`api.h`).
 
 mod ffi;
+mod stepper;
 mod world;
+pub mod worlds;
 
+pub use stepper::{CHECKPOINT_STEPS, Checkpoint, Stepper};
 pub use world::{
     BodyDesc, BodyId, BodyState, PhysicsError, STATE_FLOATS, Shape, SpringDesc, Transform, World,
 };
