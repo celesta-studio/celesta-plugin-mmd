@@ -6,6 +6,7 @@ pub mod physics;
 pub mod pmd;
 pub mod pmx;
 mod provider;
+pub mod rig;
 pub mod scene;
 pub mod skeleton;
 pub mod textures;

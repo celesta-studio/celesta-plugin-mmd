@@ -1,6 +1,8 @@
 //! What answers Celesta: opens a model and gives its frames.
 
 use crate::motion::{self, FRAMES_PER_SECOND, Motion};
+use crate::physics::{Stepper, World};
+use crate::rig::Rig;
 use crate::skeleton::{BonePose, Skeleton};
 use crate::{pmd, pmx, scene, textures};
 use celesta_plugin::{
@@ -10,6 +12,17 @@ use glam::{Quat, Vec3};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+/// The seconds of one physics step.
+const STEP: f64 = 1.0 / 60.0;
+
+/// The steps the physics runs holding the first pose before the motion
+/// starts, so that hair and skirts have settled when it does: two seconds.
+const PREROLL: u32 = 120;
+
+type Build = Box<dyn Fn() -> World + Send>;
+type Drive = Box<dyn Fn(&mut World, u32) + Send>;
 
 /// The plugin's id.
 pub const PLUGIN: &str = "celesta-studio.mmd";
@@ -25,15 +38,48 @@ fn read(path: &Path) -> Result<Vec<u8>, PluginError> {
     std::fs::read(path).map_err(|error| failed(format!("{}: {error}", path.display())))
 }
 
-/// A model that was opened, with the pose and motion it was opened with.
-struct Loaded {
-    scene: scene::Scene,
+/// What moves a model's bones: the pose and motion it was opened with.
+struct Animated {
     skeleton: Skeleton,
     /// Each bone's name, and its name as a VMD writes it.
     names: Vec<(String, Vec<u8>)>,
     /// What a VPD pose gives each bone, by bone.
     pose: Vec<Option<BonePose>>,
     motion: Option<Motion>,
+    rig: Rig,
+}
+
+impl Animated {
+    /// What the pose and the motion give each bone `seconds` in.
+    fn poses(&self, seconds: f64) -> Vec<BonePose> {
+        let at = seconds.max(0.0) * FRAMES_PER_SECOND;
+        self.names
+            .iter()
+            .zip(&self.pose)
+            .map(|((_, vmd), pose)| {
+                self.motion
+                    .as_ref()
+                    .and_then(|motion| motion.bone(vmd, at))
+                    .or(*pose)
+                    .unwrap_or_default()
+            })
+            .collect()
+    }
+
+    /// The time the world is at after `steps` steps: the first `PREROLL`
+    /// hold the motion's start.
+    fn time_of(steps: u32) -> f64 {
+        f64::from(steps.saturating_sub(PREROLL)) * STEP
+    }
+}
+
+/// A model that was opened.
+struct Loaded {
+    scene: scene::Scene,
+    animated: Arc<Animated>,
+    /// The model's physics, stepped from the motion's start; `None` for
+    /// a model with nothing to simulate.
+    physics: Option<Stepper<Build, Drive>>,
 }
 
 #[derive(Default)]
@@ -107,6 +153,48 @@ impl ContentProvider for MmdProvider {
             None => None,
         };
 
+        let skeleton = Skeleton::new(&model);
+        let rig = Rig::new(&model, &skeleton);
+        if !rig.skipped.is_empty() {
+            notices.push(Notice {
+                level: NoticeLevel::Warning,
+                message: format!(
+                    "{} rigid bodies or joints are not simulated; the first: {}",
+                    rig.skipped.len(),
+                    rig.skipped[0]
+                ),
+            });
+        }
+        let animated = Arc::new(Animated {
+            skeleton,
+            names,
+            pose,
+            motion,
+            rig,
+        });
+        let physics = (!animated.rig.is_empty()).then(|| {
+            // The world starts with every body where the first pose has
+            // its bone, at rest.
+            let build: Build = {
+                let animated = Arc::clone(&animated);
+                Box::new(move || {
+                    let globals = animated.skeleton.evaluate(&animated.poses(0.0));
+                    animated.rig.build(&globals)
+                })
+            };
+            // Before a step, the bodies that follow bones go where the
+            // motion has them at the step's end.
+            let drive: Drive = {
+                let animated = Arc::clone(&animated);
+                Box::new(move |world, step| {
+                    let seconds = Animated::time_of(step + 1);
+                    let globals = animated.skeleton.evaluate(&animated.poses(seconds));
+                    animated.rig.drive(world, &globals);
+                })
+            };
+            Stepper::new(build, drive, STEP as f32)
+        });
+
         self.next += 1;
         let id = ModelId(self.next);
         let content = scene.model.clone().into();
@@ -114,10 +202,8 @@ impl ContentProvider for MmdProvider {
             id,
             Loaded {
                 scene,
-                skeleton: Skeleton::new(&model),
-                names,
-                pose,
-                motion,
+                animated,
+                physics,
             },
         );
         Ok(Opened {
@@ -136,30 +222,19 @@ impl ContentProvider for MmdProvider {
     ) -> Result<ContentFrame, PluginError> {
         let loaded = self
             .models
-            .get(&model)
+            .get_mut(&model)
             .ok_or_else(|| failed(format!("no model {}", model.0)))?;
         if !time.is_finite() {
             return Err(failed(format!("the time is {time}")));
         }
-        let at = time.max(0.0) * FRAMES_PER_SECOND;
+        let time = time.max(0.0);
+        let animated = Arc::clone(&loaded.animated);
         // The pose, then what the motion has keyframes for, then what the
         // composition sets by hand.
-        let mut poses: Vec<BonePose> = loaded
-            .names
-            .iter()
-            .zip(&loaded.pose)
-            .map(|((_, vmd), pose)| {
-                loaded
-                    .motion
-                    .as_ref()
-                    .and_then(|motion| motion.bone(vmd, at))
-                    .or(*pose)
-                    .unwrap_or_default()
-            })
-            .collect();
+        let mut poses = animated.poses(time);
         if let Some(bones) = data.get("bones").and_then(Value::as_object) {
             for (name, set) in bones {
-                let Some(bone) = loaded.names.iter().position(|(bone, _)| bone == name) else {
+                let Some(bone) = animated.names.iter().position(|(bone, _)| bone == name) else {
                     continue;
                 };
                 let numbers = |key: &str, count: usize| -> Option<Vec<f32>> {
@@ -183,12 +258,24 @@ impl ContentProvider for MmdProvider {
                 }
             }
         }
-        let skins = loaded
-            .skeleton
-            .evaluate(&poses)
+        let mut globals = animated.skeleton.evaluate(&poses);
+        let simulate = data.get("physics").and_then(Value::as_bool) != Some(false);
+        if let (Some(physics), true) = (loaded.physics.as_mut(), simulate) {
+            // The last whole step at or before the frame.
+            let steps =
+                PREROLL.saturating_add((time / STEP).floor().min(f64::from(u32::MAX / 2)) as u32);
+            let world = physics.run_to(steps);
+            let stepped = animated
+                .skeleton
+                .evaluate(&animated.poses(Animated::time_of(steps)));
+            globals = animated
+                .rig
+                .carry(&animated.skeleton, world, &stepped, &globals);
+        }
+        let skins = globals
             .into_iter()
             .enumerate()
-            .map(|(bone, global)| scene::skin(loaded.skeleton.skinning(bone, global)))
+            .map(|(bone, global)| scene::skin(animated.skeleton.skinning(bone, global)))
             .collect();
         Ok(scene::frame(&loaded.scene, time, skins).into())
     }

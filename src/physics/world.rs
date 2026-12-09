@@ -115,6 +115,15 @@ pub struct SpringDesc {
 pub struct BodyState(pub [f32; STATE_FLOATS]);
 
 impl BodyState {
+    /// At `transform`, not moving.
+    pub fn resting(transform: &Transform) -> Self {
+        let mut floats = [0.0; STATE_FLOATS];
+        let at = transform.floats();
+        floats[..7].copy_from_slice(&at);
+        floats[7..14].copy_from_slice(&at);
+        Self(floats)
+    }
+
     pub fn transform(&self) -> Transform {
         let f = &self.0;
         Transform {

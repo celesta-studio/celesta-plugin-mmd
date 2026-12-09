@@ -25,9 +25,15 @@ export interface MmdProps extends CommonProps {
   motion?: AssetInput;
   /** Bones set by hand, by their names in the model, over the pose and the motion. */
   bones?: Record<string, MmdBone>;
+  /** `false` leaves hair and skirts where their bones are, unsimulated. On by default. */
+  physics?: boolean;
 }
 
-export function Mmd({ src, pose, motion, bones, ...common }: MmdProps): React.ReactElement {
+export function Mmd({ src, pose, motion, bones, physics, ...common }: MmdProps): React.ReactElement {
+  const data = {
+    ...(bones !== undefined ? { bones: bones as never } : {}),
+    ...(physics === false ? { physics: false } : {}),
+  };
   return React.createElement(PluginLayer, {
     ...common,
     plugin: 'celesta-studio.mmd',
@@ -36,7 +42,7 @@ export function Mmd({ src, pose, motion, bones, ...common }: MmdProps): React.Re
       ...(pose !== undefined ? { pose } : {}),
       ...(motion !== undefined ? { motion } : {}),
     },
-    // Plain numbers and arrays: JSON as it stands.
-    ...(bones !== undefined ? { data: { bones: bones as never } } : {}),
+    // Plain numbers, booleans, and arrays: JSON as it stands.
+    ...(Object.keys(data).length > 0 ? { data: data as never } : {}),
   });
 }

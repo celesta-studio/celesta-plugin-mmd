@@ -191,6 +191,30 @@ impl Skeleton {
         self.bones.len()
     }
 
+    /// `bone`'s parent.
+    pub fn parent(&self, bone: usize) -> Option<usize> {
+        self.bones[bone].parent
+    }
+
+    /// Where `bone` is at rest, in the model.
+    pub fn rest(&self, bone: usize) -> Vec3 {
+        self.bones[bone].position
+    }
+
+    /// Every bone, each after its parent.
+    pub fn parents_first(&self) -> Vec<usize> {
+        let mut order = Vec::with_capacity(self.bones.len());
+        let mut pending: Vec<usize> = (0..self.bones.len())
+            .rev()
+            .filter(|bone| self.bones[*bone].parent.is_none())
+            .collect();
+        while let Some(bone) = pending.pop() {
+            order.push(bone);
+            pending.extend(self.bones[bone].children.iter().rev());
+        }
+        order
+    }
+
     pub fn is_empty(&self) -> bool {
         self.bones.is_empty()
     }
