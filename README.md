@@ -1,20 +1,104 @@
 # celesta-plugin-mmd
 
 A [Celesta](https://github.com/celesta-studio/Celesta) plugin that draws
-MikuMikuDance models (PMX, PMD) driven by VMD motions, cameras and lights,
-and VPD poses.
+MikuMikuDance models (PMX 2.0 and 2.1, PMD) driven by VMD motions, cameras
+and lights, and VPD poses, with their physics.
 
-Work in progress: nothing here is usable yet. So far the repository holds
-the physics core (Bullet, vendored, behind a small C API) that the
-plugin's physics spikes run on.
+Work in progress. It needs a Celesta that has custom vertex attributes,
+morph targets for UVs, deformers, and the shared 3D space, which no release
+has yet: `Cargo.toml` pins the revision.
+
+## Using it
+
+```tsx
+import { Composition } from '@celesta.studio/react';
+import { Mmd } from '@celesta-plugin/celesta-studio.mmd';
+
+export default function Root() {
+  return (
+    <Composition width={1920} height={1080} fps={30} durationInFrames={3000}>
+      <Mmd src="./model/model.pmx" motion="./dance.vmd" camera="./camera.vmd" />
+    </Composition>
+  );
+}
+```
+
+The model's textures are read from the folder it is in, as it came. A
+model's terms of use are in the files that came with it: the plugin shows
+the model's comment as a notice when it opens one, and enforces nothing.
+
+### `<Mmd>`
+
+| Prop | |
+| --- | --- |
+| `src` | The model: a `.pmx` or `.pmd` file. |
+| `pose` | A `.vpd` pose, under the motions. |
+| `motion` | One `.vmd`, played from the sequence's start at 30 frames a second. |
+| `motions` | Several: `{ src, from?, loop?, fadeIn? }`, in frames of the sequence. Each plays from its `from` on and never ends (its last keyframe holds, or it loops). Where they overlap, a later one replaces the bones and morphs it has keyframes for and leaves the rest, so a body, a face, and a lip-sync motion combine. `fadeIn` blends what it replaces into it. |
+| `tracks` | Keyframed turns (`pitch`, `yaw`, `roll`, in degrees) and moves (`x`, `y`, `z`, in MikuMikuDance's units) of bones by name, on top of the motions. The physics follows them. |
+| `bones` | Bones set by hand for this frame: `{ translation?, rotation? }` by name. The physics does not see them. |
+| `morphs` | Morphs set by hand, by name, from 0 to 1. They win over everything else. |
+| `mouth`, `lipSync`, `mouthSmoothing` | The mouth, as `<Vrm>` takes it: a vowel shape, vowel weights, or a lip-sync track. Sets the morphs `あ`, `い`, `う`, `え`, `お` (`vowelMorphs` names others). |
+| `blink` | Seeded automatic blinks on the morph `まばたき` (`blinkMorph` names another). Off by default, since a dance's motion usually blinks itself. |
+| `camera` | A `.vmd` with a camera's motion, and a light's if it has one. Without it the model is seen whole from the front under MikuMikuDance's own light. |
+| `physics` | `false` leaves hair and skirts unsimulated. |
+
+A talking character needs no motion: a pose, `tracks`, `mouth`, and
+`blink` over the physics.
+
+### In a shared 3D space
+
+Inside a `<Scene3D>`, `<Mmd>` is a member of the space: it is drawn with
+the space's other members (other models, `<Vrm>` avatars) through the
+space's camera and under its lights, and takes the members' placement
+props. `<MmdCamera src="./camera.vmd" />` is a member that draws nothing
+and offers the space a VMD's camera and light. With the space's `shadows`
+on, models shadow themselves and each other as MikuMikuDance's self-shadow
+does, by each material's own flags.
+
+```tsx
+<Scene3D width={1080} height={1920} shadows>
+  <MmdCamera src="./camera.vmd" />
+  <Mmd src="./a/a.pmx" motion="./a.vmd" />
+  <Mmd src="./b/b.pmx" motion="./b.vmd" />
+</Scene3D>
+```
+
+## What it does, and does not yet
+
+- Skinning: BDEF1, 2, and 4, SDEF (a deformer), QDEF as BDEF4.
+- Bones: IK, append (付与), fixed and local axes, deform layers, and the
+  bones that follow the physics.
+- Morphs: vertex, UV, bone, material (colours), and group.
+- Shading: MikuMikuDance's own, in its colours: texture, sphere map, toon
+  ramp, specular, edges, and self-shadow.
+- Physics: Bullet 3.25 at 60 steps a second from the sequence's start, the
+  same for a frame however it is reached.
+
+Not yet: material morphs' texture, sphere, and toon tints; additional UVs
+2 to 4; flip and impulse morphs; soft bodies; a VMD's self-shadow and
+IK-switch keyframes; `fadeIn` easings; self-shadow for a model drawn alone
+(outside a `<Scene3D>`).
 
 ## Building
 
-A Rust toolchain and a C++ compiler:
+A Rust toolchain, a C++ compiler (for Bullet), and a checkout of Celesta
+for its plugin build script:
 
 ```sh
 cargo test
+node <celesta>/scripts/plugins/build.mts . --out dist
 ```
+
+Then, from the Celesta checkout:
+
+```sh
+cargo run -p celesta-exporter -- --react entry.tsx out.png --frame 0 \
+  --plugin-dir <this repository>/dist --allow-plugin celesta-studio.mmd
+```
+
+Models, motions, and textures are not part of this repository and must not
+be committed to it: the tests build what they read themselves.
 
 ## Licence
 
@@ -22,4 +106,5 @@ The plugin is licensed under either of the [MIT licence](LICENSE-MIT) or
 the [Apache License 2.0](LICENSE-APACHE), at your option. Bullet, under
 `vendor/bullet3`, is under the zlib licence
 ([`vendor/bullet3/LICENSE.txt`](vendor/bullet3/LICENSE.txt)); see
-[`vendor/README.md`](vendor/README.md) for what is vendored.
+[`vendor/README.md`](vendor/README.md) for what is vendored, and
+[`src/toons/README.md`](src/toons/README.md) for the shared toon ramps.
