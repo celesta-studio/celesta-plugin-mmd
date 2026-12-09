@@ -1,5 +1,6 @@
 //! What answers Celesta: opens a model and gives its frames.
 
+use crate::layers::{self, Placed};
 use crate::motion::{self, FRAMES_PER_SECOND, Motion};
 use crate::physics::{Stepper, World};
 use crate::rig::Rig;
@@ -38,59 +39,50 @@ fn read(path: &Path) -> Result<Vec<u8>, PluginError> {
     std::fs::read(path).map_err(|error| failed(format!("{}: {error}", path.display())))
 }
 
-/// What moves a model's bones: the pose and motion it was opened with.
+/// What moves a model's bones: the pose and the motions it was opened with.
 struct Animated {
     skeleton: Skeleton,
     /// Each bone's name, and its name as a VMD writes it.
     names: Vec<(String, Vec<u8>)>,
     /// What a VPD pose gives each bone, by bone.
     pose: Vec<Option<BonePose>>,
-    motion: Option<Motion>,
+    /// The motions, in the order of `clips`.
+    motions: Vec<Motion>,
+    /// Each motion's asset name: what a frame's data calls it.
+    clips: Vec<String>,
     rig: Rig,
     /// The model's morphs, with their names as a VMD writes them.
     morphs: Vec<(pmx::Morph, Vec<u8>)>,
 }
 
 impl Animated {
-    /// What the pose and the motion give each bone `seconds` in, with the
-    /// motion's bone morphs.
-    fn poses(&self, seconds: f64) -> Vec<BonePose> {
-        let at = seconds.max(0.0) * FRAMES_PER_SECOND;
+    /// What the pose and the motions, as `placed`, give each bone
+    /// `seconds` in, with the motions' bone morphs.
+    fn poses(&self, placed: &[Placed], seconds: f64) -> Vec<BonePose> {
+        let seconds = seconds.max(0.0);
         let mut poses: Vec<BonePose> = self
             .names
             .iter()
             .zip(&self.pose)
             .map(|((_, vmd), pose)| {
-                self.motion
-                    .as_ref()
-                    .and_then(|motion| motion.bone(vmd, at))
-                    .or(*pose)
-                    .unwrap_or_default()
+                layers::bone(&self.motions, placed, vmd, seconds, *pose).unwrap_or_default()
             })
             .collect();
-        self.bone_morphs(&mut poses, &self.weights(seconds, None));
+        self.bone_morphs(&mut poses, &self.weights(placed, seconds, None));
         poses
     }
 
-    /// Each morph's weight `seconds` in: what the motion keys, then what
-    /// `set` (by morph name) gives, and a group morph's share added to
-    /// each morph it groups.
-    fn weights(&self, seconds: f64, set: Option<&serde_json::Map<String, Value>>) -> Vec<f32> {
-        let at = seconds.max(0.0) * FRAMES_PER_SECOND;
+    /// Each morph's weight `seconds` in: what the motions key, then what
+    /// `set` gives, and a group morph's share added to each morph it
+    /// groups.
+    fn weights(&self, placed: &[Placed], seconds: f64, set: Option<&Set>) -> Vec<f32> {
+        let seconds = seconds.max(0.0);
         let mut weights: Vec<f32> = self
             .morphs
             .iter()
             .map(|(morph, vmd)| {
-                let keyed = self
-                    .motion
-                    .as_ref()
-                    .and_then(|motion| motion.morph(vmd, at));
-                let given = set
-                    .and_then(|set| set.get(&morph.name))
-                    .and_then(Value::as_f64)
-                    .map(|weight| weight as f32)
-                    .filter(|weight| weight.is_finite());
-                given.or(keyed).unwrap_or(0.0)
+                let keyed = layers::morph(&self.motions, placed, vmd, seconds).unwrap_or(0.0);
+                set.map_or(keyed, |set| set.weight(&morph.name, keyed))
             })
             .collect();
         for (index, (morph, _)) in self.morphs.iter().enumerate() {
@@ -141,12 +133,94 @@ impl Animated {
     }
 }
 
+/// What a frame's data sets morphs to by hand, over the motions'.
+#[derive(Default)]
+struct Set<'a> {
+    /// By morph name; these win.
+    morphs: Option<&'a serde_json::Map<String, Value>>,
+    /// The mouth: by morph name, in place of the motions'.
+    mouth: Option<&'a serde_json::Map<String, Value>>,
+    /// How far the eyes are shut by a blink, and the morph that shuts
+    /// them: the motions' own weight shows where it is more.
+    blink: Option<(&'a str, f32)>,
+}
+
+impl<'a> Set<'a> {
+    /// A frame's `morphs`, `mouth`, and `blink`; `None` when it has none.
+    fn read(data: &'a Value) -> Option<Self> {
+        let set = Self {
+            morphs: data.get("morphs").and_then(Value::as_object),
+            mouth: data.get("mouth").and_then(Value::as_object),
+            blink: data.get("blink").and_then(|blink| {
+                let weight = blink.get("weight")?.as_f64()? as f32;
+                let morph = blink.get("morph")?.as_str()?;
+                weight.is_finite().then_some((morph, weight))
+            }),
+        };
+        (set.morphs.is_some() || set.mouth.is_some() || set.blink.is_some()).then_some(set)
+    }
+
+    /// The weight of the morph called `name`, which the motions give
+    /// `keyed`.
+    fn weight(&self, name: &str, keyed: f32) -> f32 {
+        let number = |set: Option<&serde_json::Map<String, Value>>| {
+            set.and_then(|set| set.get(name))
+                .and_then(Value::as_f64)
+                .map(|weight| weight as f32)
+                .filter(|weight| weight.is_finite())
+        };
+        if let Some(weight) = number(self.morphs) {
+            return weight;
+        }
+        if let Some(weight) = number(self.mouth) {
+            return weight;
+        }
+        match self.blink {
+            Some((morph, weight)) if morph == name => keyed.max(weight),
+            _ => keyed,
+        }
+    }
+}
+
+/// The physics of `animated` under the motions as `placed`; `None` for a
+/// model with nothing to simulate.
+fn simulated(animated: &Arc<Animated>, placed: &Arc<[Placed]>) -> Option<Stepper<Build, Drive>> {
+    if animated.rig.is_empty() {
+        return None;
+    }
+    // The world starts with every body where the first pose has its bone,
+    // at rest.
+    let build: Build = {
+        let (animated, placed) = (Arc::clone(animated), Arc::clone(placed));
+        Box::new(move || {
+            let globals = animated.skeleton.evaluate(&animated.poses(&placed, 0.0));
+            animated.rig.build(&globals)
+        })
+    };
+    // Before a step, the bodies that follow bones go where the motions
+    // have them at the step's end.
+    let drive: Drive = {
+        let (animated, placed) = (Arc::clone(animated), Arc::clone(placed));
+        Box::new(move |world, step| {
+            let seconds = Animated::time_of(step + 1);
+            let globals = animated
+                .skeleton
+                .evaluate(&animated.poses(&placed, seconds));
+            animated.rig.drive(world, &globals);
+        })
+    };
+    Some(Stepper::new(build, drive, STEP as f32))
+}
+
 /// A model that was opened.
 struct Loaded {
     scene: scene::Scene,
     animated: Arc<Animated>,
-    /// The model's physics, stepped from the motion's start; `None` for
-    /// a model with nothing to simulate.
+    /// The motions as the last frame placed them: the physics has run
+    /// under these.
+    placed: Arc<[Placed]>,
+    /// The model's physics, stepped from the layer's start; `None` for a
+    /// model with nothing to simulate.
     physics: Option<Stepper<Build, Drive>>,
     /// A camera's and a light's motion, when the layer was given one.
     staging: Option<Motion>,
@@ -193,10 +267,12 @@ impl ContentProvider for MmdProvider {
                         skeleton,
                         names: Vec::new(),
                         pose: Vec::new(),
-                        motion: None,
+                        motions: Vec::new(),
+                        clips: Vec::new(),
                         rig,
                         morphs: Vec::new(),
                     }),
+                    placed: Arc::from([]),
                     physics: None,
                     staging,
                 },
@@ -254,10 +330,15 @@ impl ContentProvider for MmdProvider {
             }
             None => vec![None; names.len()],
         };
-        let motion = match assets.get("motion") {
-            Some(path) => Some(Motion::read(&read(path)?).map_err(|error| named(error, path))?),
-            None => None,
-        };
+        // Every other asset is a motion, called what the data calls it.
+        let mut motions = Vec::new();
+        let mut clips = Vec::new();
+        for (name, path) in assets {
+            if name.starts_with("motion") {
+                motions.push(Motion::read(&read(path)?).map_err(|error| named(error, path))?);
+                clips.push(name.clone());
+            }
+        }
 
         let skeleton = Skeleton::new(&model);
         let rig = Rig::new(&model, &skeleton);
@@ -275,7 +356,8 @@ impl ContentProvider for MmdProvider {
             skeleton,
             names,
             pose,
-            motion,
+            motions,
+            clips,
             rig,
             morphs: model
                 .morphs
@@ -283,28 +365,10 @@ impl ContentProvider for MmdProvider {
                 .map(|morph| (morph.clone(), motion::vmd_name(&morph.name)))
                 .collect(),
         });
-        let physics = (!animated.rig.is_empty()).then(|| {
-            // The world starts with every body where the first pose has
-            // its bone, at rest.
-            let build: Build = {
-                let animated = Arc::clone(&animated);
-                Box::new(move || {
-                    let globals = animated.skeleton.evaluate(&animated.poses(0.0));
-                    animated.rig.build(&globals)
-                })
-            };
-            // Before a step, the bodies that follow bones go where the
-            // motion has them at the step's end.
-            let drive: Drive = {
-                let animated = Arc::clone(&animated);
-                Box::new(move |world, step| {
-                    let seconds = Animated::time_of(step + 1);
-                    let globals = animated.skeleton.evaluate(&animated.poses(seconds));
-                    animated.rig.drive(world, &globals);
-                })
-            };
-            Stepper::new(build, drive, STEP as f32)
-        });
+        // Until a frame places them, every motion from the start.
+        let placed: Arc<[Placed]> =
+            Arc::from(layers::placed(None, &animated.clips).map_err(failed)?);
+        let physics = simulated(&animated, &placed);
 
         self.next += 1;
         let id = ModelId(self.next);
@@ -314,6 +378,7 @@ impl ContentProvider for MmdProvider {
             Loaded {
                 scene,
                 animated,
+                placed,
                 physics,
                 staging,
             },
@@ -341,14 +406,23 @@ impl ContentProvider for MmdProvider {
         }
         let time = time.max(0.0);
         let animated = Arc::clone(&loaded.animated);
-        // The pose, then what the motion has keyframes for, then what the
-        // composition sets by hand. Morphs the composition sets are known
-        // for this frame only: the physics steps do not see their bones.
-        let set = data.get("morphs").and_then(Value::as_object);
-        let weights = animated.weights(time, set);
-        let mut poses = animated.poses(time);
+        // Where the frame places the motions. The physics has run under
+        // the last frame's: placed otherwise, it starts over.
+        let placed = layers::placed(data.get("motions"), &animated.clips).map_err(failed)?;
+        if placed[..] != loaded.placed[..] {
+            loaded.placed = Arc::from(placed);
+            loaded.physics = simulated(&animated, &loaded.placed);
+        }
+        let placed = Arc::clone(&loaded.placed);
+        // The pose, then what the motions have keyframes for, then what
+        // the composition sets by hand. Morphs the composition sets are
+        // known for this frame only: the physics steps do not see their
+        // bones.
+        let set = Set::read(data);
+        let weights = animated.weights(&placed, time, set.as_ref());
+        let mut poses = animated.poses(&placed, time);
         if set.is_some() {
-            let keyed = animated.weights(time, None);
+            let keyed = animated.weights(&placed, time, None);
             let extra: Vec<f32> = weights
                 .iter()
                 .zip(&keyed)
@@ -391,7 +465,7 @@ impl ContentProvider for MmdProvider {
             let world = physics.run_to(steps);
             let stepped = animated
                 .skeleton
-                .evaluate(&animated.poses(Animated::time_of(steps)));
+                .evaluate(&animated.poses(&placed, Animated::time_of(steps)));
             globals = animated
                 .rig
                 .carry(&animated.skeleton, world, &stepped, &globals);
