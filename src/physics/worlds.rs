@@ -178,7 +178,7 @@ pub fn build(name: &str) -> World {
             lying.transform.rotation = [0.0, 0.0, 0.5_f32.sqrt(), 0.5_f32.sqrt()];
             world.add_body(&lying).expect("a capsule");
         }
-        // 300 bodies on about 550 joints: a physics-heavy model.
+        // 300 bodies on about 600 joints: a physics-heavy model.
         "heavy" => {
             let head = Shape::Sphere { radius: 2.0 };
             let head = world
