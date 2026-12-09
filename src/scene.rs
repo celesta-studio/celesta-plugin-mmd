@@ -30,6 +30,21 @@ const FOV: f32 = 30.0 * std::f32::consts::PI / 180.0;
 
 const SHADER: &str = include_str!("mmd.wgsl");
 
+/// MikuMikuDance's shared toon ramps, `toon01` to `toon10`
+/// (`toons/README.md`).
+const SHARED_TOONS: [&[u8]; 10] = [
+    include_bytes!("toons/toon01.png"),
+    include_bytes!("toons/toon02.png"),
+    include_bytes!("toons/toon03.png"),
+    include_bytes!("toons/toon04.png"),
+    include_bytes!("toons/toon05.png"),
+    include_bytes!("toons/toon06.png"),
+    include_bytes!("toons/toon07.png"),
+    include_bytes!("toons/toon08.png"),
+    include_bytes!("toons/toon09.png"),
+    include_bytes!("toons/toon10.png"),
+];
+
 /// A point of MMD's space in Celesta's.
 fn point(position: [f32; 3]) -> [f32; 3] {
     [position[0] * UNIT, position[1] * UNIT, -position[2] * UNIT]
@@ -86,15 +101,23 @@ pub fn build(model: &pmx::Model, folder: &Path) -> Scene {
     // cannot be read leaves its slot empty, with a notice.
     let mut textures: Vec<SceneTexture> = Vec::new();
     let mut loaded: HashMap<(i32, bool), Option<usize>> = HashMap::new();
+    // A shared toon is "texture" −1 − its number.
     let mut texture = |index: i32, clamp: bool, notices: &mut Vec<Notice>| -> Option<usize> {
-        if index < 0 {
+        let shared = usize::try_from(-1 - i64::from(index)).ok();
+        if index == -1 || shared.is_some_and(|toon| toon > SHARED_TOONS.len()) {
             return None;
         }
         *loaded.entry((index, clamp)).or_insert_with(|| {
-            let name = &model.textures[index as usize];
-            let pixels: Result<Pixels, String> = textures::resolve(folder, name)
-                .ok_or_else(|| format!("{name}: not found beside the model"))
-                .and_then(|path| textures::decode(&path));
+            let pixels: Result<Pixels, String> = match shared {
+                Some(toon) => textures::decode_bytes(SHARED_TOONS[toon - 1])
+                    .map_err(|error| format!("toon{toon:02}: {error}")),
+                None => {
+                    let name = &model.textures[index as usize];
+                    textures::resolve(folder, name)
+                        .ok_or_else(|| format!("{name}: not found beside the model"))
+                        .and_then(|path| textures::decode(&path))
+                }
+            };
             match pixels {
                 Ok(pixels) => {
                     let wrap = if clamp {
@@ -136,7 +159,6 @@ pub fn build(model: &pmx::Model, folder: &Path) -> Scene {
     let mut least = [f32::INFINITY; 3];
     let mut greatest = [f32::NEG_INFINITY; 3];
     let mut first = 0_usize;
-    let mut shared_toon = false;
     for material in &model.materials {
         let count = material.index_count as usize;
         let indices = &model.indices[first..first + count];
@@ -177,10 +199,8 @@ pub fn build(model: &pmx::Model, folder: &Path) -> Scene {
 
         let toon = match material.toon {
             Toon::Texture(index) => texture(index, true, &mut notices),
-            Toon::Shared(_) => {
-                shared_toon = true;
-                None
-            }
+            // `toon01` is number 0.
+            Toon::Shared(number) => texture(-2 - i32::from(number), true, &mut notices),
         };
         let sphere = match material.sphere_mode {
             SphereMode::None => None,
@@ -242,12 +262,6 @@ pub fn build(model: &pmx::Model, folder: &Path) -> Scene {
             skin: Some(0),
         });
         geometries.push(geometry);
-    }
-    if shared_toon {
-        notices.push(warning(
-            "the model uses MikuMikuDance's shared toon textures, which are not drawn yet"
-                .to_owned(),
-        ));
     }
     if !least.iter().chain(&greatest).all(|value| value.is_finite()) {
         (least, greatest) = ([-1.0, 0.0, -1.0], [1.0, 1.6, 1.0]);

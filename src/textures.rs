@@ -53,11 +53,22 @@ pub fn decode(path: &Path) -> Result<Pixels, String> {
         Some(format) => image::load_from_memory_with_format(&bytes, format),
         None => image::load_from_memory(&bytes),
     }
-    .map_err(|error| format!("{}: {error}", path.display()))?
-    .into_rgba8();
-    Ok(Pixels {
+    .map_err(|error| format!("{}: {error}", path.display()))?;
+    Ok(pixels(image))
+}
+
+/// Decodes an image in memory.
+pub fn decode_bytes(bytes: &[u8]) -> Result<Pixels, String> {
+    image::load_from_memory(bytes)
+        .map(pixels)
+        .map_err(|error| error.to_string())
+}
+
+fn pixels(image: image::DynamicImage) -> Pixels {
+    let image = image.into_rgba8();
+    Pixels {
         width: image.width(),
         height: image.height(),
         rgba: image.into_raw(),
-    })
+    }
 }
