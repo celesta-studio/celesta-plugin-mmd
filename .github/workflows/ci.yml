@@ -13,6 +13,20 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # The component module's tests, which need no Celesta checkout. The
+  # module is the same on every system.
+  module:
+    name: Test the component module
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      # Node.js and pnpm as mise.lock pins them.
+      - uses: jdx/mise-action@v5.4.0
+        with:
+          version: 2026.12.5
+      - run: pnpm --dir js install --frozen-lockfile
+      - run: pnpm --dir js test
+
   test:
     name: Test (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
