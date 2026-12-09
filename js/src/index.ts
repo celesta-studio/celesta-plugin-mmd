@@ -119,6 +119,11 @@ export interface MmdProps extends Common {
   blink?: BlinkTiming | boolean;
   /** The model's morph that shuts both eyes. Default `まばたき`. */
   blinkMorph?: string;
+  /**
+   * A model drawn alone shadows itself, as MikuMikuDance's self-shadow
+   * does. Inside a `<Scene3D>` the space's `shadows` decides instead.
+   */
+  selfShadow?: boolean;
   /** `false` leaves hair and skirts where their bones are, unsimulated. On by default. */
   physics?: boolean;
 }
@@ -141,6 +146,7 @@ export interface MmdData {
   /** By morph name: all five vowels. */
   mouth?: Record<string, number>;
   blink?: { morph: string; weight: number };
+  selfShadow?: true;
   physics?: false;
 }
 
@@ -166,6 +172,7 @@ const OWN_PROPS = [
   'vowelMorphs',
   'blink',
   'blinkMorph',
+  'selfShadow',
   'physics',
 ] as const;
 
@@ -256,6 +263,7 @@ function frameData(props: MmdProps, frame: number, fps: number, motionList: MmdM
           },
         }
       : {}),
+    ...(props.selfShadow ? { selfShadow: true } : {}),
     ...(props.physics === false ? { physics: false } : {}),
   };
 }

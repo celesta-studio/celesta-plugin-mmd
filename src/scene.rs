@@ -8,9 +8,10 @@
 
 use crate::motion::CameraView;
 use crate::pmx::{self, Skinning, SphereMode, Toon};
+use crate::shadow;
 use crate::textures::{self, Pixels};
 use celesta_plugin::Bounds;
-use celesta_plugin::scene::ColorOutput;
+use celesta_plugin::scene::{ColorOutput, ShadowProjection};
 use celesta_plugin::{
     AlphaMode, Camera, ColorSpace, CustomMaterial, DirectionalLight, DrawInfo, DrawState,
     EmptyTexel, Filter, Geometry, Lights, Material, MaterialKind, MorphTarget, Notice, NoticeLevel,
@@ -30,6 +31,9 @@ const CANVAS: [f32; 2] = [1920.0, 1080.0];
 
 /// The camera's vertical field of view, as MikuMikuDance's own: 30°.
 const FOV: f32 = 30.0 * std::f32::consts::PI / 180.0;
+
+/// The side, in texels, of the shadow map of a model drawn alone.
+const SHADOW_MAP_SIZE: u32 = 4096;
 
 const SHADER: &str = include_str!("mmd.wgsl");
 
@@ -613,6 +617,8 @@ pub struct Staging {
     /// The box that holds the posed model, least corner then greatest, in
     /// Celesta's space: what a space fits its shadow map around.
     pub bounds: Option<([f32; 3], [f32; 3])>,
+    /// Whether a model drawn alone shadows itself.
+    pub shadow: bool,
 }
 
 /// The model with each bone's skinning matrix `skins` (in Celesta's space,
@@ -685,7 +691,16 @@ pub fn frame(
             }],
             ambient: [[0.0; 3]; 9],
         }),
-        shadow: None,
+        // Around the posed model, or the model at rest.
+        shadow: (staging.given && staging.shadow).then(|| {
+            let (min, max) = staging.bounds.unwrap_or(scene.bounds);
+            let travels = Vec3::new(travels.x, travels.y, -travels.z);
+            ShadowProjection {
+                view_projection: shadow::projection(travels, min.into(), max.into())
+                    .to_cols_array(),
+                size: SHADOW_MAP_SIZE,
+            }
+        }),
         bounds: staging.bounds.map(|(min, max)| Bounds { min, max }),
         time,
         draws: scene

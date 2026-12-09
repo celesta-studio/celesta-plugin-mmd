@@ -9,6 +9,7 @@ pub mod pmx;
 mod provider;
 pub mod rig;
 pub mod scene;
+pub mod shadow;
 pub mod skeleton;
 pub mod textures;
 pub mod tracks;

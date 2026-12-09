@@ -542,6 +542,9 @@ impl ContentProvider for MmdProvider {
             light: loaded.staging.as_ref().and_then(|motion| motion.light(at)),
             given: space.is_none() || loaded.staging.is_some(),
             bounds,
+            // A shared 3D space has a shadow map of its own.
+            shadow: space.is_none()
+                && data.get("selfShadow").and_then(Value::as_bool) == Some(true),
         };
         Ok(scene::frame(&loaded.scene, time, skins, &weights, &staging).into())
     }

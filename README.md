@@ -41,6 +41,7 @@ the model's comment as a notice when it opens one, and enforces nothing.
 | `mouth`, `lipSync`, `mouthSmoothing` | The mouth, as `<Vrm>` takes it: a vowel shape, vowel weights, or a lip-sync track. Sets the morphs `あ`, `い`, `う`, `え`, `お` (`vowelMorphs` names others). |
 | `blink` | Seeded automatic blinks on the morph `まばたき` (`blinkMorph` names another). Off by default, since a dance's motion usually blinks itself. |
 | `camera` | A `.vmd` with a camera's motion, and a light's if it has one. Without it the model is seen whole from the front under MikuMikuDance's own light. |
+| `selfShadow` | A model drawn alone shadows itself. Inside a `<Scene3D>` the space's `shadows` decides. |
 | `physics` | `false` leaves hair and skirts unsimulated. |
 
 A talking character needs no motion: a pose, `tracks`, `mouth`, and
@@ -77,8 +78,7 @@ does, by each material's own flags.
 
 Not yet: material morphs' texture, sphere, and toon tints; additional UVs
 2 to 4; flip and impulse morphs; soft bodies; a VMD's self-shadow and
-IK-switch keyframes; `fadeIn` easings; self-shadow for a model drawn alone
-(outside a `<Scene3D>`).
+IK-switch keyframes; `fadeIn` easings.
 
 ## Building
 
