@@ -396,6 +396,28 @@ impl ContentProvider for MmdProvider {
                 .rig
                 .carry(&animated.skeleton, world, &stepped, &globals);
         }
+        // The box of the bones where the pose has them, with room for what
+        // hangs off them.
+        const MARGIN: f32 = 0.35;
+        let mut bounds: Option<([f32; 3], [f32; 3])> = None;
+        for global in &globals {
+            let at = global.w_axis.truncate();
+            if !at.is_finite() {
+                continue;
+            }
+            let at = [at.x * scene::UNIT, at.y * scene::UNIT, -at.z * scene::UNIT];
+            let (min, max) = bounds.get_or_insert((at, at));
+            for axis in 0..3 {
+                min[axis] = min[axis].min(at[axis]);
+                max[axis] = max[axis].max(at[axis]);
+            }
+        }
+        let bounds = bounds.map(|(min, max)| {
+            (
+                min.map(|value| value - MARGIN),
+                max.map(|value| value + MARGIN),
+            )
+        });
         let skins = globals
             .into_iter()
             .enumerate()
@@ -415,6 +437,7 @@ impl ContentProvider for MmdProvider {
                 .map(|view| scene::camera(&view)),
             light: loaded.staging.as_ref().and_then(|motion| motion.light(at)),
             given: space.is_none() || loaded.staging.is_some(),
+            bounds,
         };
         Ok(scene::frame(&loaded.scene, time, skins, &weights, &staging).into())
     }

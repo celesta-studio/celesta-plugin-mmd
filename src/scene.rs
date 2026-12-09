@@ -9,6 +9,7 @@
 use crate::motion::CameraView;
 use crate::pmx::{self, Skinning, SphereMode, Toon};
 use crate::textures::{self, Pixels};
+use celesta_plugin::Bounds;
 use celesta_plugin::scene::ColorOutput;
 use celesta_plugin::{
     AlphaMode, Camera, ColorSpace, CustomMaterial, DirectionalLight, DrawInfo, DrawState,
@@ -393,8 +394,9 @@ pub fn build(model: &pmx::Model, folder: &Path) -> Scene {
                 queue_offset: 0,
             },
             double_sided: material.no_cull,
-            cast_shadow: false,
-            receive_shadow: false,
+            // As the model says, in a space whose shadows are on.
+            cast_shadow: material.cast_shadow,
+            receive_shadow: material.receive_shadow,
             kind: MaterialKind::Custom(CustomMaterial {
                 shader: 0,
                 params: shading.params(),
@@ -608,6 +610,9 @@ pub struct Staging {
     /// Whether the frame answers with a camera and a light at all: a
     /// member of a shared 3D space that brings neither does not.
     pub given: bool,
+    /// The box that holds the posed model, least corner then greatest, in
+    /// Celesta's space: what a space fits its shadow map around.
+    pub bounds: Option<([f32; 3], [f32; 3])>,
 }
 
 /// The model with each bone's skinning matrix `skins` (in Celesta's space,
@@ -666,13 +671,22 @@ pub fn frame(
         lights: staging.given.then(|| Lights {
             directional: vec![DirectionalLight {
                 direction: direction(travels.to_array()),
-                color: color.to_array(),
+                // In linear light, as every frame's lights are; the
+                // material takes it back to the painted values.
+                color: color.to_array().map(|value: f32| {
+                    let value = value.clamp(0.0, 1.0);
+                    if value <= 0.04045 {
+                        value / 12.92
+                    } else {
+                        ((value + 0.055) / 1.055).powf(2.4)
+                    }
+                }),
                 intensity: 1.0,
             }],
             ambient: [[0.0; 3]; 9],
         }),
         shadow: None,
-        bounds: None,
+        bounds: staging.bounds.map(|(min, max)| Bounds { min, max }),
         time,
         draws: scene
             .materials

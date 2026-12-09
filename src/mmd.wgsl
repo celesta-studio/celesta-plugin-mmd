@@ -40,35 +40,56 @@ fn material_outline_fragment(fragment: Fragment) -> vec4f {
     return vec4f(params.edge.rgb, params.edge.a * params.diffuse.a);
 }
 
+// A light's colour as the model's painted values: a frame's lights are in
+// linear light, whoever gives them.
+fn painted(linear: vec3f) -> vec3f {
+    let value = clamp(linear, vec3f(0.0), vec3f(1.0));
+    let low = value * 12.92;
+    let high = 1.055 * pow(value, vec3f(1.0 / 2.4)) - 0.055;
+    return select(high, low, value <= vec3f(0.0031308));
+}
+
 fn material_fragment(fragment: Fragment) -> vec4f {
     // A face seen from behind is lit as its back.
     let normal = fragment.normal * select(-1.0, 1.0, fragment.front_facing);
     // Without a light, MikuMikuDance's own, from above and before the
     // model.
-    let lit = frame.light_count > 0u;
-    let to_light = select(normalize(vec3f(0.5, 1.0, 0.5)), frame.lights[0].to_light.xyz, lit);
-    let light = select(vec3f(154.0 / 255.0), frame.lights[0].color.rgb, lit);
+    let has_light = frame.light_count > 0u;
+    let to_light = select(normalize(vec3f(0.5, 1.0, 0.5)), frame.lights[0].to_light.xyz, has_light);
+    let light = select(vec3f(154.0 / 255.0), painted(frame.lights[0].color.rgb), has_light);
 
-    var color = clamp(params.diffuse.rgb * light + params.ambient.rgb, vec3f(0.0), vec3f(1.0));
     let texture = textureSample(texture_0, sampler_0, fragment.uv);
-    color *= texture.rgb;
-
     // The sphere map is looked up by where the normal points on screen.
     let seen = (frame.view * vec4f(normal, 0.0)).xy;
     let mode = params.ambient.w;
     let sphere_uv = select(seen * vec2f(0.5, -0.5) + 0.5, fragment.attributes[0].xy, mode == 3.0);
     let sphere = textureSample(texture_1, sampler_1, sphere_uv).rgb;
-    color = select(color, color * sphere, mode == 1.0 || mode == 3.0);
-    color = select(color, color + sphere, mode == 2.0);
-
-    // The toon ramp, from its bottom (facing the light) to its top.
+    // The toon ramp, from its bottom (facing the light) to its top, and
+    // its darkest colour.
     let facing = dot(normal, to_light);
     let toon = textureSample(texture_2, sampler_2, vec2f(0.0, 0.5 - 0.5 * facing)).rgb;
-    color = select(color, color * toon, params.flags.x == 1.0);
+    let toon_dark = textureSample(texture_2, sampler_2, vec2f(0.0, 1.0)).rgb;
+    let has_toon = params.flags.x == 1.0;
+
+    // MikuMikuDance lights a surface by its ramp alone: the colour before
+    // the ramp is the same wherever the light is.
+    let base = clamp(params.diffuse.rgb * light + params.ambient.rgb, vec3f(0.0), vec3f(1.0));
+    var lit = base * texture.rgb;
+    lit = select(lit, lit * sphere, mode == 1.0 || mode == 3.0);
+    lit = select(lit, lit + sphere, mode == 2.0);
 
     let half_way = safe_normalize(to_light + fragment.view);
     let shine = pow(max(dot(normal, half_way), 0.0), max(params.specular.w, 1e-3));
-    color += select(vec3f(0.0), shine * params.specular.rgb * light, params.specular.w > 0.0);
+    let specular = select(vec3f(0.0), shine * params.specular.rgb * light, params.specular.w > 0.0);
+
+    // Without a shadow map the toon ramp shades the surface. With one,
+    // as MikuMikuDance's self-shadow does: the lit colour where the light
+    // reaches, that colour times the ramp's darkest where it does not,
+    // and a short ramp of its own where the surface turns away.
+    let ramped = select(lit, lit * toon, has_toon) + specular;
+    let reached = min(clamp(facing * 3.0, 0.0, 1.0), shadow_visibility(fragment.position));
+    let shadowed = mix(select(lit, lit * toon_dark, has_toon), lit + specular, reached);
+    let color = select(ramped, shadowed, shadow_exists());
 
     return vec4f(color, params.diffuse.a * texture.a);
 }
