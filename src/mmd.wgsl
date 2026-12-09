@@ -20,7 +20,21 @@ struct Params {
     flags: vec4f,
     // The edge's colour and alpha.
     edge: vec4f,
+    // What material morphs do to the colour of the texture, of the sphere
+    // map, and of the toon ramp: what multiplies it, and what is added.
+    texture_factor: vec4f,
+    texture_sum: vec4f,
+    sphere_factor: vec4f,
+    sphere_sum: vec4f,
+    toon_factor: vec4f,
+    toon_sum: vec4f,
 };
+
+// `color` as material morphs change it: `full.fx` shows the changed colour
+// by the sum of the two alphas, over `none`, the colour that does nothing.
+fn tinted(color: vec3f, factor: vec4f, sum: vec4f, none: vec3f) -> vec3f {
+    return mix(none, color * factor.rgb + sum.rgb, factor.a + sum.a);
+}
 
 // The canvas height an edge of size 1 is one pixel wide at.
 const EDGE_HEIGHT: f32 = 1080.0;
@@ -58,17 +72,38 @@ fn material_fragment(fragment: Fragment) -> vec4f {
     let to_light = select(normalize(vec3f(0.5, 1.0, 0.5)), frame.lights[0].to_light.xyz, has_light);
     let light = select(vec3f(154.0 / 255.0), painted(frame.lights[0].color.rgb), has_light);
 
-    let texture = textureSample(texture_0, sampler_0, fragment.uv);
+    let white = vec3f(1.0);
+    let painted_texture = textureSample(texture_0, sampler_0, fragment.uv);
+    let texture = vec4f(
+        tinted(painted_texture.rgb, params.texture_factor, params.texture_sum, white),
+        painted_texture.a,
+    );
     // The sphere map is looked up by where the normal points on screen.
     let seen = (frame.view * vec4f(normal, 0.0)).xy;
     let mode = params.ambient.w;
     let sphere_uv = select(seen * vec2f(0.5, -0.5) + 0.5, fragment.attributes[0].xy, mode == 3.0);
-    let sphere = textureSample(texture_1, sampler_1, sphere_uv).rgb;
-    // The toon ramp, from its bottom (facing the light) to its top, and
+    // A sphere map that is added does nothing at black, else at white.
+    let sphere = tinted(
+        textureSample(texture_1, sampler_1, sphere_uv).rgb,
+        params.sphere_factor,
+        params.sphere_sum,
+        select(white, vec3f(0.0), mode == 2.0),
+    );
+    // The toon ramp, from its top (facing the light) to its bottom, and
     // its darkest colour.
     let facing = dot(normal, to_light);
-    let toon = textureSample(texture_2, sampler_2, vec2f(0.0, 0.5 - 0.5 * facing)).rgb;
-    let toon_dark = textureSample(texture_2, sampler_2, vec2f(0.0, 1.0)).rgb;
+    let toon = tinted(
+        textureSample(texture_2, sampler_2, vec2f(0.0, 0.5 - 0.5 * facing)).rgb,
+        params.toon_factor,
+        params.toon_sum,
+        white,
+    );
+    let toon_dark = tinted(
+        textureSample(texture_2, sampler_2, vec2f(0.0, 1.0)).rgb,
+        params.toon_factor,
+        params.toon_sum,
+        white,
+    );
     let has_toon = params.flags.x == 1.0;
 
     // MikuMikuDance lights a surface by its ramp alone: the colour before

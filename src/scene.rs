@@ -84,6 +84,28 @@ pub struct Scene {
     pub material_morphs: Vec<(usize, Vec<pmx::MaterialOffset>)>,
 }
 
+/// What material morphs do to the colours a material's texture, sphere
+/// map, and toon ramp give: for each, what multiplies the colour and what
+/// is added to it. The fourth of each is how much of the changed colour
+/// shows, as MikuMikuEffect's `full.fx` mixes it in.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Tints {
+    pub texture: ([f32; 4], [f32; 4]),
+    pub sphere: ([f32; 4], [f32; 4]),
+    pub toon: ([f32; 4], [f32; 4]),
+}
+
+impl Default for Tints {
+    fn default() -> Self {
+        let none = ([1.0; 4], [0.0; 4]);
+        Self {
+            texture: none,
+            sphere: none,
+            toon: none,
+        }
+    }
+}
+
 /// What the plugin's material is drawn with: `mmd.wgsl`'s `Params`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Shading {
@@ -93,6 +115,7 @@ pub struct Shading {
     pub specular_power: f32,
     pub edge_color: [f32; 4],
     pub edge_size: f32,
+    pub tints: Tints,
     /// 0 none, 1 multiply, 2 add, 3 a sub-texture.
     sphere_mode: f32,
     toon: bool,
@@ -129,8 +152,13 @@ impl Shading {
             self.edge_color[2],
             self.edge_color[3],
         ]
-        .iter()
-        .flat_map(|value: &f32| value.to_le_bytes())
+        .into_iter()
+        .chain(
+            [self.tints.texture, self.tints.sphere, self.tints.toon]
+                .into_iter()
+                .flat_map(|(factor, sum)| factor.into_iter().chain(sum)),
+        )
+        .flat_map(|value: f32| value.to_le_bytes())
         .collect()
     }
 
@@ -139,7 +167,36 @@ impl Shading {
     fn morphed<'a>(&self, offsets: impl Iterator<Item = (&'a pmx::MaterialOffset, f32)>) -> Self {
         let mut multiply = ([1.0_f32; 4], [1.0_f32; 3], [1.0_f32; 3], 1.0_f32);
         let mut add = ([0.0_f32; 4], [0.0_f32; 3], [0.0_f32; 3], 0.0_f32);
+        // The edge's colour and size, then the three tints: each a factor
+        // and a sum.
+        let mut edge = ([1.0_f32; 4], [0.0_f32; 4], 1.0_f32, 0.0_f32);
+        let mut tints = Tints::default();
         for (offset, weight) in offsets {
+            let fours = [
+                (&mut edge.0, &mut edge.1, offset.edge_color),
+                (&mut tints.texture.0, &mut tints.texture.1, offset.texture),
+                (&mut tints.sphere.0, &mut tints.sphere.1, offset.sphere),
+                (&mut tints.toon.0, &mut tints.toon.1, offset.toon),
+            ];
+            for (factor, sum, values) in fours {
+                for (index, value) in values.into_iter().enumerate() {
+                    if !value.is_finite() {
+                        continue;
+                    }
+                    if offset.add {
+                        sum[index] += value * weight;
+                    } else {
+                        factor[index] *= 1.0 + (value - 1.0) * weight;
+                    }
+                }
+            }
+            if offset.edge_size.is_finite() {
+                if offset.add {
+                    edge.3 += offset.edge_size * weight;
+                } else {
+                    edge.2 *= 1.0 + (offset.edge_size - 1.0) * weight;
+                }
+            }
             if offset.add {
                 for (sum, value) in add.0.iter_mut().zip(offset.diffuse) {
                     *sum += value * weight;
@@ -184,6 +241,14 @@ impl Shading {
                 self.specular_power * multiply.3 + add.3,
                 self.specular_power,
             ),
+            edge_color: std::array::from_fn(|i| {
+                finite(
+                    self.edge_color[i] * edge.0[i] + edge.1[i],
+                    self.edge_color[i],
+                )
+            }),
+            edge_size: finite(self.edge_size * edge.2 + edge.3, self.edge_size),
+            tints,
             ..*self
         }
     }
@@ -386,6 +451,7 @@ pub fn build(model: &pmx::Model, folder: &Path) -> Scene {
             specular_power: material.specular_power,
             edge_color: material.edge_color,
             edge_size: material.edge_size,
+            tints: Tints::default(),
             sphere_mode: mode,
             toon: toon.is_some(),
             drawn: count > 0,
@@ -765,5 +831,105 @@ pub fn frame(
             })
             .collect(),
         skins,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shading() -> Shading {
+        Shading {
+            diffuse: [0.5, 0.5, 0.5, 1.0],
+            ambient: [0.25; 3],
+            specular: [0.0; 3],
+            specular_power: 5.0,
+            edge_color: [0.0, 0.0, 0.0, 1.0],
+            edge_size: 1.0,
+            tints: Tints::default(),
+            sphere_mode: 1.0,
+            toon: true,
+            drawn: true,
+        }
+    }
+
+    /// A morph that multiplies leaves what it does not name at 1.
+    fn multiplied() -> pmx::MaterialOffset {
+        pmx::MaterialOffset {
+            material: -1,
+            add: false,
+            diffuse: [1.0; 4],
+            specular: [1.0; 3],
+            specular_power: 1.0,
+            ambient: [1.0; 3],
+            edge_color: [1.0; 4],
+            edge_size: 1.0,
+            texture: [1.0; 4],
+            sphere: [1.0; 4],
+            toon: [1.0; 4],
+        }
+    }
+
+    fn added() -> pmx::MaterialOffset {
+        pmx::MaterialOffset {
+            material: -1,
+            add: true,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn material_morphs_tint_the_texture_the_sphere_map_and_the_ramp() {
+        let darker = pmx::MaterialOffset {
+            texture: [0.5, 1.0, 1.0, 1.0],
+            sphere: [1.0, 0.0, 1.0, 1.0],
+            ..multiplied()
+        };
+        let redder = pmx::MaterialOffset {
+            texture: [0.25, 0.0, 0.0, 0.0],
+            toon: [0.0, 0.0, 1.0, 0.5],
+            ..added()
+        };
+        let morphed = shading().morphed([(&darker, 0.5), (&redder, 1.0)].into_iter());
+        assert_eq!(
+            morphed.tints.texture,
+            ([0.75, 1.0, 1.0, 1.0], [0.25, 0.0, 0.0, 0.0])
+        );
+        assert_eq!(morphed.tints.sphere, ([1.0, 0.5, 1.0, 1.0], [0.0; 4]));
+        assert_eq!(morphed.tints.toon, ([1.0; 4], [0.0, 0.0, 1.0, 0.5]));
+        // No morph: nothing is tinted.
+        assert_eq!(shading().morphed(std::iter::empty()), shading());
+    }
+
+    #[test]
+    fn material_morphs_change_the_edge() {
+        let thinner = pmx::MaterialOffset {
+            edge_size: 0.5,
+            edge_color: [1.0, 1.0, 1.0, 0.0],
+            ..multiplied()
+        };
+        let redder = pmx::MaterialOffset {
+            edge_size: 0.25,
+            edge_color: [1.0, 0.0, 0.0, 0.0],
+            ..added()
+        };
+        let morphed = shading().morphed([(&thinner, 1.0), (&redder, 1.0)].into_iter());
+        assert_eq!(morphed.edge_size, 0.75);
+        assert_eq!(morphed.edge_color, [1.0, 0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn the_tints_follow_the_edge_in_the_materials_params() {
+        let mut tinted = shading();
+        tinted.tints.toon.1 = [0.0, 0.0, 1.0, 0.5];
+        let floats: Vec<f32> = tinted
+            .params()
+            .chunks(4)
+            .map(|bytes| f32::from_le_bytes(bytes.try_into().unwrap()))
+            .collect();
+        // Five vectors, then each tint's factor and its sum.
+        assert_eq!(floats.len(), 44);
+        assert_eq!(floats[20..28], [1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0]);
+        assert_eq!(floats[36..44], [1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 1.0, 0.5]);
     }
 }
