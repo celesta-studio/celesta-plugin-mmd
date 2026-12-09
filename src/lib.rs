@@ -3,6 +3,7 @@
 
 pub mod motion;
 pub mod physics;
+pub mod pmd;
 pub mod pmx;
 mod provider;
 pub mod scene;

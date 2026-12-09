@@ -2,7 +2,7 @@
 
 use crate::motion::{self, FRAMES_PER_SECOND, Motion};
 use crate::skeleton::{BonePose, Skeleton};
-use crate::{pmx, scene};
+use crate::{pmd, pmx, scene, textures};
 use celesta_plugin::{
     ContentFrame, ContentProvider, ModelId, Notice, NoticeLevel, Opened, PluginError, SpaceInputs,
 };
@@ -55,8 +55,15 @@ impl ContentProvider for MmdProvider {
             .get("model")
             .ok_or_else(|| failed("no `model` asset".to_owned()))?;
         let named = |error: String, path: &Path| failed(format!("{}: {error}", path.display()));
-        let model = pmx::read(&read(path)?).map_err(|error| named(error.0, path))?;
         let folder = path.parent().unwrap_or(Path::new("."));
+        // By what the file is, whatever it is called.
+        let bytes = read(path)?;
+        let model = if bytes.starts_with(b"Pmd") {
+            pmd::read(&bytes, &|name| textures::resolve(folder, name).is_some())
+        } else {
+            pmx::read(&bytes)
+        }
+        .map_err(|error| named(error.0, path))?;
         let scene = scene::build(&model, folder);
         // MMD models keep their terms in a readme beside them, and often
         // in the comment.

@@ -10,7 +10,7 @@
       "name": "Mmd",
       "label": "MMD model",
       "src": "model",
-      "extensions": ["pmx"],
+      "extensions": ["pmx", "pmd"],
       "aspect": 1.7777778
     }
   ]

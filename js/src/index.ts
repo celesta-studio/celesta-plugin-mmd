@@ -17,7 +17,7 @@ export interface MmdBone {
 }
 
 export interface MmdProps extends CommonProps {
-  /** The model: a .pmx file, with its textures beside it as it came. */
+  /** The model: a .pmx or .pmd file, with its textures beside it as it came. */
   src: AssetInput;
   /** A pose: a .vpd file. */
   pose?: AssetInput;
