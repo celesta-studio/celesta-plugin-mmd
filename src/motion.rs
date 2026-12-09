@@ -85,11 +85,62 @@ struct MorphKey {
     weight: f32,
 }
 
-/// A VMD motion: keyframes by bone and by morph name, in frame order.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct CameraKey {
+    frame: u32,
+    view: CameraView,
+    /// For the target's X, Y, and Z, the rotation, the distance, and the
+    /// field of view, into this key from the one before.
+    eases: [Ease; 6],
+}
+
+/// MikuMikuDance's camera: it looks at `target` from `distance` away
+/// (negative is before the model), turned by `rotation`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CameraView {
+    pub target: Vec3,
+    /// Angles about X, Y, and Z, in radians.
+    pub rotation: Vec3,
+    pub distance: f32,
+    /// The vertical field of view, in degrees.
+    pub fov: f32,
+    /// `false` for an orthographic view.
+    pub perspective: bool,
+}
+
+impl CameraView {
+    /// Where the camera is, what it looks at, and which way is up, in
+    /// MMD's space.
+    pub fn placed(&self) -> (Vec3, Vec3, Vec3) {
+        // MikuMikuDance turns its camera the other way about each axis
+        // than it turns a bone: about Y, then X, then Z.
+        let turn = Quat::from_euler(
+            glam::EulerRot::YXZ,
+            -self.rotation.y,
+            -self.rotation.x,
+            -self.rotation.z,
+        );
+        let eye = self.target + turn * Vec3::new(0.0, 0.0, self.distance);
+        (eye, self.target, turn * Vec3::Y)
+    }
+}
+
+/// The light a VMD keys: its colour, and the way it travels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LightKey {
+    frame: u32,
+    pub color: Vec3,
+    pub direction: Vec3,
+}
+
+/// A VMD motion: keyframes by bone and by morph name, in frame order,
+/// and a camera's and a light's when the file is one of those.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Motion {
     bones: HashMap<Vec<u8>, Vec<BoneKey>>,
     morphs: HashMap<Vec<u8>, Vec<MorphKey>>,
+    cameras: Vec<CameraKey>,
+    lights: Vec<LightKey>,
     /// The last frame that has a keyframe.
     pub last_frame: u32,
 }
@@ -135,8 +186,8 @@ impl<'a> Reader<'a> {
 }
 
 impl Motion {
-    /// Reads a VMD file's bone and morph keyframes. Its camera, light, and
-    /// other sections are not read here.
+    /// Reads a VMD file's bone, morph, camera, and light keyframes. Its
+    /// self-shadow and visibility sections are not read.
     pub fn read(bytes: &[u8]) -> Result<Self, String> {
         let mut reader = Reader(bytes);
         let header = reader.take(30)?;
@@ -195,6 +246,62 @@ impl Motion {
                     .push(MorphKey { frame, weight });
             }
         }
+        // Then the camera's and the light's, in files that have them.
+        if !reader.0.is_empty() {
+            for _ in 0..reader.count(61)? {
+                let frame = reader.u32()?;
+                let distance = reader.f32()?;
+                let target = Vec3::new(reader.f32()?, reader.f32()?, reader.f32()?);
+                let rotation = Vec3::new(reader.f32()?, reader.f32()?, reader.f32()?);
+                let curve = reader.take(24)?;
+                // Six curves of x1, x2, y1, y2.
+                let eases = std::array::from_fn(|value| {
+                    let point = |index: usize| f32::from(curve[value * 4 + index].min(127)) / 127.0;
+                    Ease {
+                        x1: point(0),
+                        x2: point(1),
+                        y1: point(2),
+                        y2: point(3),
+                    }
+                });
+                let fov = reader.u32()? as f32;
+                // 0 is a perspective view.
+                let perspective = reader.take(1)?[0] == 0;
+                if !(target.is_finite() && rotation.is_finite() && distance.is_finite()) {
+                    continue;
+                }
+                motion.last_frame = motion.last_frame.max(frame);
+                motion.cameras.push(CameraKey {
+                    frame,
+                    view: CameraView {
+                        target,
+                        rotation,
+                        distance,
+                        fov: fov.clamp(1.0, 125.0),
+                        perspective,
+                    },
+                    eases,
+                });
+            }
+        }
+        if !reader.0.is_empty() {
+            for _ in 0..reader.count(28)? {
+                let frame = reader.u32()?;
+                let color = Vec3::new(reader.f32()?, reader.f32()?, reader.f32()?);
+                let direction = Vec3::new(reader.f32()?, reader.f32()?, reader.f32()?);
+                if !(color.is_finite() && direction.is_finite()) {
+                    continue;
+                }
+                motion.last_frame = motion.last_frame.max(frame);
+                motion.lights.push(LightKey {
+                    frame,
+                    color,
+                    direction,
+                });
+            }
+        }
+        motion.cameras.sort_by_key(|key| key.frame);
+        motion.lights.sort_by_key(|key| key.frame);
         for keys in motion.bones.values_mut() {
             keys.sort_by_key(|key| key.frame);
         }
@@ -236,6 +343,67 @@ impl Motion {
                     }
                 }
                 (Some(only), None) | (None, Some(only)) => pose(only),
+                (None, None) => return None,
+            },
+        )
+    }
+
+    /// The camera at `frame`, in a motion that keys one.
+    pub fn camera(&self, frame: f64) -> Option<CameraView> {
+        let keys = &self.cameras;
+        let next = keys.partition_point(|key| f64::from(key.frame) <= frame);
+        Some(
+            match (
+                next.checked_sub(1).map(|before| &keys[before]),
+                keys.get(next),
+            ) {
+                (Some(before), Some(after)) => {
+                    // Keys on neighbouring frames are a cut, not a move.
+                    if after.frame - before.frame <= 1 {
+                        return Some(before.view);
+                    }
+                    let span = f64::from(after.frame - before.frame);
+                    let along = ((frame - f64::from(before.frame)) / span) as f32;
+                    let eased: [f32; 6] = std::array::from_fn(|value| after.eases[value].at(along));
+                    let (a, b) = (before.view, after.view);
+                    let mix = |from: f32, to: f32, by: f32| from + (to - from) * by;
+                    CameraView {
+                        target: Vec3::new(
+                            mix(a.target.x, b.target.x, eased[0]),
+                            mix(a.target.y, b.target.y, eased[1]),
+                            mix(a.target.z, b.target.z, eased[2]),
+                        ),
+                        rotation: a.rotation + (b.rotation - a.rotation) * eased[3],
+                        distance: mix(a.distance, b.distance, eased[4]),
+                        fov: mix(a.fov, b.fov, eased[5]),
+                        perspective: a.perspective,
+                    }
+                }
+                (Some(only), None) | (None, Some(only)) => only.view,
+                (None, None) => return None,
+            },
+        )
+    }
+
+    /// The light at `frame`, in a motion that keys one: its colour and the
+    /// way it travels.
+    pub fn light(&self, frame: f64) -> Option<(Vec3, Vec3)> {
+        let keys = &self.lights;
+        let next = keys.partition_point(|key| f64::from(key.frame) <= frame);
+        Some(
+            match (
+                next.checked_sub(1).map(|before| &keys[before]),
+                keys.get(next),
+            ) {
+                (Some(before), Some(after)) => {
+                    let span = f64::from(after.frame - before.frame);
+                    let along = ((frame - f64::from(before.frame)) / span) as f32;
+                    (
+                        before.color.lerp(after.color, along),
+                        before.direction.lerp(after.direction, along),
+                    )
+                }
+                (Some(only), None) | (None, Some(only)) => (only.color, only.direction),
                 (None, None) => return None,
             },
         )

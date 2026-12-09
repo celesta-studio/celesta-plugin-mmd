@@ -148,6 +148,8 @@ struct Loaded {
     /// The model's physics, stepped from the motion's start; `None` for
     /// a model with nothing to simulate.
     physics: Option<Stepper<Build, Drive>>,
+    /// A camera's and a light's motion, when the layer was given one.
+    staging: Option<Motion>,
 }
 
 #[derive(Default)]
@@ -165,10 +167,46 @@ impl ContentProvider for MmdProvider {
         if plugin != PLUGIN {
             return Err(PluginError::UnknownPlugin(plugin.to_owned()));
         }
-        let path = assets
-            .get("model")
-            .ok_or_else(|| failed("no `model` asset".to_owned()))?;
         let named = |error: String, path: &Path| failed(format!("{}: {error}", path.display()));
+        let staging = match assets.get("camera") {
+            Some(path) => Some(Motion::read(&read(path)?).map_err(|error| named(error, path))?),
+            None => None,
+        };
+        // A camera and a light alone: a scene of nothing, which a shared
+        // 3D space sees its members through.
+        let Some(path) = assets.get("model") else {
+            if staging.is_none() {
+                return Err(failed("no `model` asset, and no `camera`".to_owned()));
+            }
+            self.next += 1;
+            let id = ModelId(self.next);
+            let scene = scene::empty();
+            let content = scene.model.clone().into();
+            let model = pmx::Model::default();
+            let skeleton = Skeleton::new(&model);
+            let rig = Rig::new(&model, &skeleton);
+            self.models.insert(
+                id,
+                Loaded {
+                    scene,
+                    animated: Arc::new(Animated {
+                        skeleton,
+                        names: Vec::new(),
+                        pose: Vec::new(),
+                        motion: None,
+                        rig,
+                        morphs: Vec::new(),
+                    }),
+                    physics: None,
+                    staging,
+                },
+            );
+            return Ok(Opened {
+                model: id,
+                content,
+                notices: Vec::new(),
+            });
+        };
         let folder = path.parent().unwrap_or(Path::new("."));
         // By what the file is, whatever it is called.
         let bytes = read(path)?;
@@ -277,6 +315,7 @@ impl ContentProvider for MmdProvider {
                 scene,
                 animated,
                 physics,
+                staging,
             },
         );
         Ok(Opened {
@@ -291,7 +330,7 @@ impl ContentProvider for MmdProvider {
         model: ModelId,
         time: f64,
         data: &Value,
-        _space: Option<&SpaceInputs>,
+        space: Option<&SpaceInputs>,
     ) -> Result<ContentFrame, PluginError> {
         let loaded = self
             .models
@@ -362,6 +401,21 @@ impl ContentProvider for MmdProvider {
             .enumerate()
             .map(|(bone, global)| scene::skin(animated.skeleton.skinning(bone, global)))
             .collect();
-        Ok(scene::frame(&loaded.scene, time, skins, &weights).into())
+        // Drawn alone, the layer is seen through the motion's camera, or
+        // else whole from the front, under the motion's light or
+        // MikuMikuDance's own. In a shared 3D space it brings a camera and
+        // a light only when it was given their motion: the component
+        // declares the offers by the same rule.
+        let at = time * FRAMES_PER_SECOND;
+        let staging = scene::Staging {
+            camera: loaded
+                .staging
+                .as_ref()
+                .and_then(|motion| motion.camera(at))
+                .map(|view| scene::camera(&view)),
+            light: loaded.staging.as_ref().and_then(|motion| motion.light(at)),
+            given: space.is_none() || loaded.staging.is_some(),
+        };
+        Ok(scene::frame(&loaded.scene, time, skins, &weights, &staging).into())
     }
 }

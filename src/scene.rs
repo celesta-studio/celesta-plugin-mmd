@@ -6,6 +6,7 @@
 //! here and positions are scaled, and triangles have their winding
 //! turned, which the mirroring would otherwise reverse.
 
+use crate::motion::CameraView;
 use crate::pmx::{self, Skinning, SphereMode, Toon};
 use crate::textures::{self, Pixels};
 use celesta_plugin::scene::ColorOutput;
@@ -552,11 +553,72 @@ pub fn skin(matrix: Mat4) -> [f32; 16] {
     (mirror * scaled * mirror).to_cols_array()
 }
 
+/// A scene of nothing: what a camera or a light that belongs to no model
+/// is opened as.
+pub fn empty() -> Scene {
+    Scene {
+        model: SceneModel {
+            canvas: CANVAS,
+            textures: Vec::new(),
+            geometries: Vec::new(),
+            skins: Vec::new(),
+            shaders: Vec::new(),
+            materials: Vec::new(),
+            draws: Vec::new(),
+            color_output: ColorOutput::Encoded,
+            deformers: Vec::new(),
+        },
+        notices: Vec::new(),
+        bounds: ([-1.0, 0.0, -1.0], [1.0, 1.6, 1.0]),
+        materials: Vec::new(),
+        targets: Vec::new(),
+        material_morphs: Vec::new(),
+    }
+}
+
+/// MikuMikuDance's camera `view` as Celesta's.
+pub fn camera(view: &CameraView) -> Camera {
+    let (eye, target, up) = view.placed();
+    let mirrored = |v: Vec3| Vec3::new(v.x, v.y, -v.z);
+    let (eye, target) = (mirrored(eye) * UNIT, mirrored(target) * UNIT);
+    // A camera on its target looks along MMD's +Z.
+    let target = if eye.distance(target) < 1e-4 {
+        eye + Vec3::new(0.0, 0.0, -1.0)
+    } else {
+        target
+    };
+    Camera {
+        view: Mat4::look_at_rh(eye, target, mirrored(up)).to_cols_array(),
+        projection: Projection::Perspective {
+            yfov: view.fov.to_radians(),
+            near: 0.05,
+            far: 500.0,
+        },
+    }
+}
+
+/// What a frame is seen with and lit by.
+pub struct Staging {
+    /// A camera of the motion's; without one the model is seen whole from
+    /// the front.
+    pub camera: Option<Camera>,
+    /// A light's colour and the way it travels, in MMD's space; without
+    /// one, MikuMikuDance's own.
+    pub light: Option<(Vec3, Vec3)>,
+    /// Whether the frame answers with a camera and a light at all: a
+    /// member of a shared 3D space that brings neither does not.
+    pub given: bool,
+}
+
 /// The model with each bone's skinning matrix `skins` (in Celesta's space,
-/// one per bone) and each of its morphs at `weights`, seen whole from the
-/// front under MikuMikuDance's own light. The camera is fitted to the
-/// model at rest.
-pub fn frame(scene: &Scene, time: f64, skins: Vec<[f32; 16]>, weights: &[f32]) -> SceneFrame {
+/// one per bone) and each of its morphs at `weights`.
+pub fn frame(
+    scene: &Scene,
+    time: f64,
+    skins: Vec<[f32; 16]>,
+    weights: &[f32],
+    staging: &Staging,
+) -> SceneFrame {
     let weight = |morph: usize| weights.get(morph).copied().unwrap_or(0.0);
     let (least, greatest) = scene.bounds;
     let centre: [f32; 3] = std::array::from_fn(|axis| (least[axis] + greatest[axis]) / 2.0);
@@ -572,24 +634,39 @@ pub fn frame(scene: &Scene, time: f64, skins: Vec<[f32; 16]>, weights: &[f32]) -
     view[12] = -centre[0];
     view[13] = -centre[1];
     view[14] = -(centre[2] + distance);
-    let joints = scene.model.skins[0].joints as usize;
-    let mut skins = skins;
-    skins.resize(joints, IDENTITY);
+    // One skin of every bone, in a scene that has a model.
+    let skins = match scene.model.skins.first() {
+        Some(skin) => {
+            let mut skins = skins;
+            skins.resize(skin.joints as usize, IDENTITY);
+            vec![skins]
+        }
+        None => Vec::new(),
+    };
+    let fitted = Camera {
+        view,
+        projection: Projection::Perspective {
+            yfov: FOV,
+            near: 0.05,
+            far: 200.0,
+        },
+    };
+    // MikuMikuDance's own light: 154/255 grey, along (−0.5, −1, 0.5).
+    let (color, travels) = staging
+        .light
+        .unwrap_or((Vec3::splat(154.0 / 255.0), Vec3::new(-0.5, -1.0, 0.5)));
+    let travels = if travels.length_squared() > 0.0 {
+        travels
+    } else {
+        Vec3::new(-0.5, -1.0, 0.5)
+    };
     SceneFrame {
         canvas: None,
-        camera: Some(Camera {
-            view,
-            projection: Projection::Perspective {
-                yfov: FOV,
-                near: 0.05,
-                far: 200.0,
-            },
-        }),
-        lights: Some(Lights {
+        camera: staging.given.then(|| staging.camera.unwrap_or(fitted)),
+        lights: staging.given.then(|| Lights {
             directional: vec![DirectionalLight {
-                // (−0.5, −1, 0.5) in MMD's space.
-                direction: direction([-0.5, -1.0, 0.5]),
-                color: [154.0 / 255.0; 3],
+                direction: direction(travels.to_array()),
+                color: color.to_array(),
                 intensity: 1.0,
             }],
             ambient: [[0.0; 3]; 9],
@@ -630,6 +707,6 @@ pub fn frame(scene: &Scene, time: f64, skins: Vec<[f32; 16]>, weights: &[f32]) -
                 }
             })
             .collect(),
-        skins: vec![skins],
+        skins,
     }
 }
