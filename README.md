@@ -79,15 +79,21 @@ does, by each material's own flags.
 - Skinning: BDEF1, 2, and 4, SDEF (a deformer), QDEF as BDEF4.
 - Bones: IK, append (付与), fixed and local axes, deform layers, and the
   bones that follow the physics.
-- Morphs: vertex, UV, bone, material (colours), and group.
+- Morphs: vertex, UV, bone, material (colours, the edge, and the tints of
+  the texture, the sphere map, and the toon ramp), and group.
+- Motions: bone and morph keyframes, and the keyframes that switch a
+  bone's IK off and hide the model.
 - Shading: MikuMikuDance's own, in its colours: texture, sphere map, toon
   ramp, specular, edges, and self-shadow.
 - Physics: Bullet 3.25 at 60 steps a second from the sequence's start, the
   same for a frame however it is reached.
 
-Not yet: material morphs' texture, sphere, and toon tints; additional UVs
-2 to 4; flip and impulse morphs; soft bodies; a VMD's self-shadow and
-IK-switch keyframes; `fadeIn` easings.
+Not yet: additional UVs 2 to 4; flip and impulse morphs; soft bodies; a
+VMD's self-shadow keyframes; `fadeIn` easings.
+
+None of this has been compared with MikuMikuDance itself yet. The shading
+follows MikuMikuEffect's `full.fx`; where a compatible player was read for
+how something works, it is a guide and not the reference.
 
 ## Building
 
@@ -96,6 +102,7 @@ for its plugin build script:
 
 ```sh
 cargo test
+pnpm --dir js install && pnpm --dir js test
 node <celesta>/scripts/plugins/build.mts . --out dist
 ```
 
