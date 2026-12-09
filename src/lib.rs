@@ -11,5 +11,6 @@ pub mod rig;
 pub mod scene;
 pub mod skeleton;
 pub mod textures;
+pub mod tracks;
 
 pub use provider::{MmdProvider, PLUGIN};

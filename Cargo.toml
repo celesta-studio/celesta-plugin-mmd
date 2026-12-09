@@ -26,11 +26,14 @@ path = "src/main.rs"
 # shared 3D space). It moves to the crates.io version once a release has
 # them.
 celesta-plugin = { git = "https://github.com/celesta-studio/Celesta", rev = "8530d4ddbddcfd2d66d65b2f9351aad213bd449a" }
+# `KeyframeAnimation` and its easings, for the bone tracks.
+celesta-composition = { git = "https://github.com/celesta-studio/Celesta", rev = "8530d4ddbddcfd2d66d65b2f9351aad213bd449a" }
 # Shift_JIS, which PMD, VMD, and VPD files write their names in.
 encoding_rs = "0.8"
 glam = "0.30"
 # The texture formats MMD models come with.
 image = { version = "0.25", default-features = false, features = ["bmp", "tga", "png", "jpeg", "dds", "gif"] }
+serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 
 [build-dependencies]

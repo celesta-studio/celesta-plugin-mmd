@@ -11,7 +11,7 @@ import * as React from 'react';
 import { blinkPhase } from '@celesta.studio/character';
 import type { BlinkTiming, LipSyncTrack, MouthShape } from '@celesta.studio/character';
 import { PluginLayer, useCurrentFrame, useScene3D, useVideoConfig } from '@celesta.studio/react';
-import type { AssetInput, JsonValue, PluginLayerProps } from '@celesta.studio/react';
+import type { AssetInput, Easing, JsonValue, KeyframeAnimation, PluginLayerProps } from '@celesta.studio/react';
 
 /** What a composition sets a bone to by hand, in MMD's own space and units. */
 export interface MmdBone {
@@ -33,6 +33,31 @@ export interface MmdMotion {
   fadeIn?: number;
 }
 
+/** A value of a track at a frame of the enclosing sequence. */
+export interface MmdKeyframe {
+  /** The frame; a fractional one is the nearest frame. */
+  frame: number;
+  value: number;
+  /** How the value eases in from the previous keyframe. Default linear. */
+  easing?: Easing;
+}
+
+/**
+ * Keyframed turns of a bone, in degrees, added after the motions: `yaw`
+ * turns it to the model's right, `pitch` lifts it to look up, `roll` tilts
+ * its top toward the model's right, as `<Vrm>`'s tracks do. `x`, `y`, and
+ * `z` move it, in MikuMikuDance's units and axes (1 is 8 cm; +X is the
+ * model's left, +Y up, +Z behind it).
+ */
+export interface MmdTrack {
+  pitch?: MmdKeyframe[];
+  yaw?: MmdKeyframe[];
+  roll?: MmdKeyframe[];
+  x?: MmdKeyframe[];
+  y?: MmdKeyframe[];
+  z?: MmdKeyframe[];
+}
+
 /** The five vowels of a mouth. */
 export type MmdVowel = 'a' | 'i' | 'u' | 'e' | 'o';
 
@@ -48,8 +73,9 @@ export interface MmdProps extends Common {
   /**
    * Motions that play together. Each plays from its `from` on; where they
    * overlap, a later one replaces the bones and morphs it has keyframes for
-   * and leaves the rest, so a body, a face, and a lip-sync motion combine,
-   * and a second dance takes over from the first.
+   * and leaves the rest, so a body, a face, and a lip-sync motion combine.
+   * A motion never ends: bones a later one has no keyframes for keep
+   * following the earlier one.
    */
   motions?: MmdMotion[];
   /**
@@ -58,7 +84,15 @@ export interface MmdProps extends Common {
    * the space.
    */
   camera?: AssetInput;
-  /** Bones set by hand, by their names in the model, over the pose and the motions. */
+  /**
+   * Keyframed turns and moves of bones, by their names in the model, on
+   * top of the motions. The physics follows them: a nod swings the hair.
+   */
+  tracks?: Record<string, MmdTrack>;
+  /**
+   * Bones set by hand for this frame, by their names in the model, over
+   * the pose, the motions, and the tracks. The physics does not see them.
+   */
   bones?: Record<string, MmdBone>;
   /** Morphs set by hand, by their names in the model, from 0 to 1. They win over the motions', the mouth, and blinks. */
   morphs?: Record<string, number>;
@@ -101,6 +135,7 @@ export interface MmdMotionData {
 /** What the layer sends the plugin each frame. */
 export interface MmdData {
   motions?: MmdMotionData[];
+  tracks?: Record<string, Partial<Record<keyof MmdTrack, KeyframeAnimation<number>>>>;
   bones?: Record<string, MmdBone>;
   morphs?: Record<string, number>;
   /** By morph name: all five vowels. */
@@ -122,6 +157,7 @@ const OWN_PROPS = [
   'motion',
   'motions',
   'camera',
+  'tracks',
   'bones',
   'morphs',
   'mouth',
@@ -205,8 +241,10 @@ function frameData(props: MmdProps, frame: number, fps: number, motionList: MmdM
   });
   const mouth = mouthMorphs(props, frame, fps);
   const blink = props.blink ?? false;
+  const tracks = trackData(props.tracks ?? {}, fps);
   return {
     ...(motions.length ? { motions } : {}),
+    ...(Object.keys(tracks).length ? { tracks } : {}),
     ...(props.bones !== undefined ? { bones: props.bones } : {}),
     ...(props.morphs !== undefined ? { morphs: props.morphs } : {}),
     ...(mouth !== undefined ? { mouth } : {}),
@@ -219,6 +257,53 @@ function frameData(props: MmdProps, frame: number, fps: number, motionList: MmdM
         }
       : {}),
     ...(props.physics === false ? { physics: false } : {}),
+  };
+}
+
+const TRACK_AXES = ['pitch', 'yaw', 'roll', 'x', 'y', 'z'] as const;
+
+/**
+ * The tracks as keyframe animations on the layer's clock, checked as the
+ * plugin checks them: the six axes, and at least one keyframe each.
+ */
+function trackData(tracks: Record<string, MmdTrack>, fps: number): NonNullable<MmdData['tracks']> {
+  const data: NonNullable<MmdData['tracks']> = {};
+  for (const [bone, track] of Object.entries(tracks) as [string, MmdTrack | undefined][]) {
+    if (track === undefined) continue;
+    const axes: Partial<Record<keyof MmdTrack, KeyframeAnimation<number>>> = {};
+    for (const [axis, keyframes] of Object.entries(track) as [string, MmdKeyframe[] | undefined][]) {
+      if (!(TRACK_AXES as readonly string[]).includes(axis)) {
+        throw new Error(`Mmd tracks: ${bone} has "${axis}"; a track is pitch, yaw, roll, x, y, or z`);
+      }
+      if (keyframes === undefined) continue;
+      if (!keyframes.length) throw new Error(`Mmd tracks: ${bone} ${axis} has no keyframes`);
+      if (!keyframes.every((keyframe) => Number.isFinite(keyframe.frame) && Number.isFinite(keyframe.value))) {
+        throw new Error(`Mmd tracks: ${bone} ${axis} has a keyframe whose frame or value is not a finite number`);
+      }
+      axes[axis as keyof MmdTrack] = keyframeAnimation(keyframes, fps);
+    }
+    data[bone] = axes;
+  }
+  return data;
+}
+
+/**
+ * `keyframes` on the layer's clock: frames of the sequence. A fractional
+ * frame is the nearest frame at any rate.
+ */
+function keyframeAnimation(keyframes: MmdKeyframe[], fps: number): KeyframeAnimation<number> {
+  // Whole frame rates time keyframes exactly; others to the microsecond.
+  const timescale = Number.isInteger(fps) ? fps : 1_000_000;
+  const scale = Number.isInteger(fps) ? 1 : 1_000_000 / fps;
+  return {
+    type: 'keyframes',
+    keyframes: [...keyframes]
+      .sort((a, b) => a.frame - b.frame)
+      .map((keyframe) => ({
+        time: { value: Math.round(Math.round(keyframe.frame) * scale), timescale },
+        value: keyframe.value,
+        ...(keyframe.easing ? { easing: keyframe.easing } : {}),
+      })),
   };
 }
 

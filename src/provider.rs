@@ -5,6 +5,7 @@ use crate::motion::{self, FRAMES_PER_SECOND, Motion};
 use crate::physics::{Stepper, World};
 use crate::rig::Rig;
 use crate::skeleton::{BonePose, Skeleton};
+use crate::tracks::{self, Tracks};
 use crate::{pmd, pmx, scene, textures};
 use celesta_plugin::{
     ContentFrame, ContentProvider, ModelId, Notice, NoticeLevel, Opened, PluginError, SpaceInputs,
@@ -56,10 +57,11 @@ struct Animated {
 }
 
 impl Animated {
-    /// What the pose and the motions, as `placed`, give each bone
-    /// `seconds` in, with the motions' bone morphs.
-    fn poses(&self, placed: &[Placed], seconds: f64) -> Vec<BonePose> {
+    /// What the pose, the motions, and the tracks that are `playing` give
+    /// each bone `seconds` in, with the motions' bone morphs.
+    fn poses(&self, playing: &Playing, seconds: f64) -> Vec<BonePose> {
         let seconds = seconds.max(0.0);
+        let placed = &playing.placed;
         let mut poses: Vec<BonePose> = self
             .names
             .iter()
@@ -69,6 +71,11 @@ impl Animated {
             })
             .collect();
         self.bone_morphs(&mut poses, &self.weights(placed, seconds, None));
+        for (name, track) in &playing.tracks {
+            if let Some(bone) = self.names.iter().position(|(bone, _)| bone == name) {
+                track.apply(seconds, &mut poses[bone]);
+            }
+        }
         poses
     }
 
@@ -182,9 +189,17 @@ impl<'a> Set<'a> {
     }
 }
 
-/// The physics of `animated` under the motions as `placed`; `None` for a
-/// model with nothing to simulate.
-fn simulated(animated: &Arc<Animated>, placed: &Arc<[Placed]>) -> Option<Stepper<Build, Drive>> {
+/// What a frame's data plays on a model over time: sent whole, so the
+/// physics steps read it at their own times.
+#[derive(Debug, Default, PartialEq)]
+struct Playing {
+    placed: Vec<Placed>,
+    tracks: Tracks,
+}
+
+/// The physics of `animated` under what is `placed`, a `Playing`; `None`
+/// for a model with nothing to simulate.
+fn simulated(animated: &Arc<Animated>, placed: &Arc<Playing>) -> Option<Stepper<Build, Drive>> {
     if animated.rig.is_empty() {
         return None;
     }
@@ -216,9 +231,8 @@ fn simulated(animated: &Arc<Animated>, placed: &Arc<[Placed]>) -> Option<Stepper
 struct Loaded {
     scene: scene::Scene,
     animated: Arc<Animated>,
-    /// The motions as the last frame placed them: the physics has run
-    /// under these.
-    placed: Arc<[Placed]>,
+    /// What the last frame played: the physics has run under this.
+    playing: Arc<Playing>,
     /// The model's physics, stepped from the layer's start; `None` for a
     /// model with nothing to simulate.
     physics: Option<Stepper<Build, Drive>>,
@@ -246,6 +260,16 @@ impl ContentProvider for MmdProvider {
             Some(path) => Some(Motion::read(&read(path)?).map_err(|error| named(error, path))?),
             None => None,
         };
+        // A model's motion given as the camera's shows nothing through it.
+        let unseen: Vec<Notice> = staging
+            .iter()
+            .filter(|motion| motion.camera(0.0).is_none())
+            .map(|_| Notice {
+                level: NoticeLevel::Warning,
+                message: "the camera's motion has no camera keyframes: it gives no camera"
+                    .to_owned(),
+            })
+            .collect();
         // A camera and a light alone: a scene of nothing, which a shared
         // 3D space sees its members through.
         let Some(path) = assets.get("model") else {
@@ -272,7 +296,7 @@ impl ContentProvider for MmdProvider {
                         rig,
                         morphs: Vec::new(),
                     }),
-                    placed: Arc::from([]),
+                    playing: Arc::default(),
                     physics: None,
                     staging,
                 },
@@ -280,7 +304,7 @@ impl ContentProvider for MmdProvider {
             return Ok(Opened {
                 model: id,
                 content,
-                notices: Vec::new(),
+                notices: unseen,
             });
         };
         let folder = path.parent().unwrap_or(Path::new("."));
@@ -304,6 +328,7 @@ impl ContentProvider for MmdProvider {
             ),
         }];
         notices.extend(scene.notices.iter().cloned());
+        notices.extend(unseen);
 
         let names: Vec<(String, Vec<u8>)> = model
             .bones
@@ -366,9 +391,11 @@ impl ContentProvider for MmdProvider {
                 .collect(),
         });
         // Until a frame places them, every motion from the start.
-        let placed: Arc<[Placed]> =
-            Arc::from(layers::placed(None, &animated.clips).map_err(failed)?);
-        let physics = simulated(&animated, &placed);
+        let playing = Arc::new(Playing {
+            placed: layers::placed(None, &animated.clips).map_err(failed)?,
+            tracks: Tracks::new(),
+        });
+        let physics = simulated(&animated, &playing);
 
         self.next += 1;
         let id = ModelId(self.next);
@@ -378,7 +405,7 @@ impl ContentProvider for MmdProvider {
             Loaded {
                 scene,
                 animated,
-                placed,
+                playing,
                 physics,
                 staging,
             },
@@ -406,23 +433,26 @@ impl ContentProvider for MmdProvider {
         }
         let time = time.max(0.0);
         let animated = Arc::clone(&loaded.animated);
-        // Where the frame places the motions. The physics has run under
-        // the last frame's: placed otherwise, it starts over.
-        let placed = layers::placed(data.get("motions"), &animated.clips).map_err(failed)?;
-        if placed[..] != loaded.placed[..] {
-            loaded.placed = Arc::from(placed);
-            loaded.physics = simulated(&animated, &loaded.placed);
+        // Where the frame places the motions, and its tracks. The physics
+        // has run under the last frame's: with others, it starts over.
+        let playing = Playing {
+            placed: layers::placed(data.get("motions"), &animated.clips).map_err(failed)?,
+            tracks: tracks::read(data.get("tracks")).map_err(failed)?,
+        };
+        if playing != *loaded.playing {
+            loaded.playing = Arc::new(playing);
+            loaded.physics = simulated(&animated, &loaded.playing);
         }
-        let placed = Arc::clone(&loaded.placed);
+        let placed = Arc::clone(&loaded.playing);
         // The pose, then what the motions have keyframes for, then what
         // the composition sets by hand. Morphs the composition sets are
         // known for this frame only: the physics steps do not see their
         // bones.
         let set = Set::read(data);
-        let weights = animated.weights(&placed, time, set.as_ref());
+        let weights = animated.weights(&placed.placed, time, set.as_ref());
         let mut poses = animated.poses(&placed, time);
         if set.is_some() {
-            let keyed = animated.weights(&placed, time, None);
+            let keyed = animated.weights(&placed.placed, time, None);
             let extra: Vec<f32> = weights
                 .iter()
                 .zip(&keyed)
