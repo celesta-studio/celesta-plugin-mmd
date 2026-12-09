@@ -98,8 +98,7 @@ pub fn read(data: Option<&Value>) -> Result<Tracks, String> {
     let Some(data) = data else {
         return Ok(Tracks::new());
     };
-    let tracks: Tracks =
-        serde_json::from_value(data.clone()).map_err(|error| format!("tracks: {error}"))?;
+    let tracks = Tracks::deserialize(data).map_err(|error| format!("tracks: {error}"))?;
     for (bone, track) in &tracks {
         for (axis, animation) in track.axes() {
             let Some(animation) = animation else {

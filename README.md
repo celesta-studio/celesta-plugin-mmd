@@ -44,6 +44,13 @@ the model's comment as a notice when it opens one, and enforces nothing.
 | `selfShadow` | A model drawn alone shadows itself. Inside a `<Scene3D>` the space's `shadows` decides. |
 | `physics` | `false` leaves hair and skirts unsimulated. |
 
+Give the same `motions` and `tracks` on every frame: the physics runs from
+the sequence's start under them, and starts over when they change. `bones`
+and `morphs` are for values that change by the frame. A track's keyframes
+are `{ frame, value, easing? }`: a positive `yaw` turns a bone to the
+model's right, `pitch` lifts it to look up, and `roll` tilts its top
+toward the model's right.
+
 A talking character needs no motion: a pose, `tracks`, `mouth`, and
 `blink` over the physics.
 

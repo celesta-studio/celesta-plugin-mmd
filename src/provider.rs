@@ -54,6 +54,41 @@ struct Animated {
     rig: Rig,
     /// The model's morphs, with their names as a VMD writes them.
     morphs: Vec<(pmx::Morph, Vec<u8>)>,
+    /// How far the model's surface is from the bones it follows, in
+    /// metres: the room a box of the posed bones needs to hold it.
+    reach: f32,
+}
+
+/// The least room a box of the posed bones is given, in metres: for what
+/// morphs and the physics move.
+const LEAST_REACH: f32 = 0.35;
+
+/// The farthest any vertex of `model` is from a bone it follows, in
+/// metres, and at least `LEAST_REACH`. A vertex stays that near where its
+/// bones' turns blend, so a box of the posed bones with this much room
+/// holds the posed surface.
+fn reach(model: &pmx::Model) -> f32 {
+    let mut farthest = 0.0_f32;
+    for vertex in &model.vertices {
+        let named: &[i32] = match &vertex.skinning {
+            pmx::Skinning::Bdef1 { bone } => std::slice::from_ref(bone),
+            pmx::Skinning::Bdef2 { bones, .. } | pmx::Skinning::Sdef { bones, .. } => bones,
+            pmx::Skinning::Bdef4 { bones, .. } | pmx::Skinning::Qdef { bones, .. } => bones,
+        };
+        let at = Vec3::from(vertex.position);
+        for bone in named {
+            let bone = usize::try_from(*bone)
+                .ok()
+                .and_then(|bone| model.bones.get(bone));
+            if let Some(bone) = bone {
+                let distance = at.distance(Vec3::from(bone.position));
+                if distance.is_finite() {
+                    farthest = farthest.max(distance);
+                }
+            }
+        }
+    }
+    (farthest * scene::UNIT).max(LEAST_REACH)
 }
 
 impl Animated {
@@ -227,15 +262,27 @@ fn simulated(animated: &Arc<Animated>, placed: &Arc<Playing>) -> Option<Stepper<
     Some(Stepper::new(build, drive, STEP as f32))
 }
 
+/// The most runs a model keeps: as many layers may place one model's
+/// motions differently without its physics starting over every frame.
+const MAX_RUNS: usize = 4;
+
+/// What frames played on a model, and the physics that has run under it,
+/// stepped from the layer's start; `None` for a model with nothing to
+/// simulate.
+struct Run {
+    playing: Arc<Playing>,
+    physics: Option<Stepper<Build, Drive>>,
+}
+
 /// A model that was opened.
 struct Loaded {
     scene: scene::Scene,
     animated: Arc<Animated>,
-    /// What the last frame played: the physics has run under this.
-    playing: Arc<Playing>,
-    /// The model's physics, stepped from the layer's start; `None` for a
-    /// model with nothing to simulate.
-    physics: Option<Stepper<Build, Drive>>,
+    /// What the last frames played, the latest first, each with the
+    /// physics that has run under it: Celesta opens a model once for every
+    /// layer with the same files, and layers that place its motions
+    /// differently ask in turn.
+    runs: Vec<Run>,
     /// A camera's and a light's motion, when the layer was given one.
     staging: Option<Motion>,
 }
@@ -266,7 +313,7 @@ impl ContentProvider for MmdProvider {
             .filter(|motion| motion.camera(0.0).is_none())
             .map(|_| Notice {
                 level: NoticeLevel::Warning,
-                message: "the camera's motion has no camera keyframes: it gives no camera"
+                message: "the camera's motion has no camera keyframes: what it shows is seen whole from the front, as a model without a camera is"
                     .to_owned(),
             })
             .collect();
@@ -295,9 +342,9 @@ impl ContentProvider for MmdProvider {
                         clips: Vec::new(),
                         rig,
                         morphs: Vec::new(),
+                        reach: LEAST_REACH,
                     }),
-                    playing: Arc::default(),
-                    physics: None,
+                    runs: Vec::new(),
                     staging,
                 },
             );
@@ -389,14 +436,8 @@ impl ContentProvider for MmdProvider {
                 .iter()
                 .map(|morph| (morph.clone(), motion::vmd_name(&morph.name)))
                 .collect(),
+            reach: reach(&model),
         });
-        // Until a frame places them, every motion from the start.
-        let playing = Arc::new(Playing {
-            placed: layers::placed(None, &animated.clips).map_err(failed)?,
-            tracks: Tracks::new(),
-        });
-        let physics = simulated(&animated, &playing);
-
         self.next += 1;
         let id = ModelId(self.next);
         let content = scene.model.clone().into();
@@ -405,8 +446,7 @@ impl ContentProvider for MmdProvider {
             Loaded {
                 scene,
                 animated,
-                playing,
-                physics,
+                runs: Vec::new(),
                 staging,
             },
         );
@@ -434,16 +474,25 @@ impl ContentProvider for MmdProvider {
         let time = time.max(0.0);
         let animated = Arc::clone(&loaded.animated);
         // Where the frame places the motions, and its tracks. The physics
-        // has run under the last frame's: with others, it starts over.
+        // of a run has run under that run's: under others, a new run
+        // starts from the layer's start.
         let playing = Playing {
             placed: layers::placed(data.get("motions"), &animated.clips).map_err(failed)?,
             tracks: tracks::read(data.get("tracks")).map_err(failed)?,
         };
-        if playing != *loaded.playing {
-            loaded.playing = Arc::new(playing);
-            loaded.physics = simulated(&animated, &loaded.playing);
-        }
-        let placed = Arc::clone(&loaded.playing);
+        let run = match loaded.runs.iter().position(|run| *run.playing == playing) {
+            Some(index) => loaded.runs.remove(index),
+            None => {
+                let playing = Arc::new(playing);
+                Run {
+                    physics: simulated(&animated, &playing),
+                    playing,
+                }
+            }
+        };
+        loaded.runs.insert(0, run);
+        loaded.runs.truncate(MAX_RUNS);
+        let placed = Arc::clone(&loaded.runs[0].playing);
         // The pose, then what the motions have keyframes for, then what
         // the composition sets by hand. Morphs the composition sets are
         // known for this frame only: the physics steps do not see their
@@ -488,7 +537,7 @@ impl ContentProvider for MmdProvider {
         }
         let mut globals = animated.skeleton.evaluate(&poses);
         let simulate = data.get("physics").and_then(Value::as_bool) != Some(false);
-        if let (Some(physics), true) = (loaded.physics.as_mut(), simulate) {
+        if let (Some(physics), true) = (loaded.runs[0].physics.as_mut(), simulate) {
             // The last whole step at or before the frame.
             let steps =
                 PREROLL.saturating_add((time / STEP).floor().min(f64::from(u32::MAX / 2)) as u32);
@@ -500,9 +549,9 @@ impl ContentProvider for MmdProvider {
                 .rig
                 .carry(&animated.skeleton, world, &stepped, &globals);
         }
-        // The box of the bones where the pose has them, with room for what
-        // hangs off them.
-        const MARGIN: f32 = 0.35;
+        // The box of the bones where the pose has them, with room for the
+        // surface that follows them.
+        let margin = animated.reach;
         let mut bounds: Option<([f32; 3], [f32; 3])> = None;
         for global in &globals {
             let at = global.w_axis.truncate();
@@ -518,8 +567,8 @@ impl ContentProvider for MmdProvider {
         }
         let bounds = bounds.map(|(min, max)| {
             (
-                min.map(|value| value - MARGIN),
-                max.map(|value| value + MARGIN),
+                min.map(|value| value - margin),
+                max.map(|value| value + margin),
             )
         });
         let skins = globals
@@ -568,6 +617,8 @@ mod tests {
             std::fs::create_dir_all(&path).unwrap();
             // The hair swings freely from the head, through it.
             let mut model = pmx::fixtures::sample();
+            // One vertex is far from every bone.
+            model.vertices[0].position[0] = 50.0;
             model.rigid_bodies[0].mask = 0;
             model.rigid_bodies[1].mask = 0;
             model.joints[0].linear_lower = [0.0; 3];
@@ -733,6 +784,45 @@ mod tests {
         let mut still = plain.clone();
         still["physics"] = json!(false);
         assert_ne!(hair(&plain), hair(&still));
+    }
+
+    #[test]
+    fn layers_that_share_a_model_keep_their_own_physics() {
+        // Celesta opens a model once for every layer with the same files:
+        // two layers that place its motions differently ask in turn.
+        let folder = Folder::new("shared");
+        let (mut provider, model) = opened(&folder, &[("motion0", "nod.vmd")]);
+        let first = json!({ "motions": [{ "clip": "motion0" }] });
+        let second = json!({ "motions": [{ "clip": "motion0", "from": 0.5 }] });
+        scene(&mut provider, model, 1.0, first.clone());
+        let run = Arc::clone(&provider.models[&model].runs[0].playing);
+        scene(&mut provider, model, 1.0, second.clone());
+        scene(&mut provider, model, 1.5, first.clone());
+        let runs = &provider.models[&model].runs;
+        // The first layer's physics went on from where it was.
+        assert!(Arc::ptr_eq(&runs[0].playing, &run));
+        assert_eq!(runs.len(), 2);
+        // Data that never repeats does not keep every run.
+        for from in 1..20 {
+            let other = json!({ "motions": [{ "clip": "motion0", "from": from }] });
+            scene(&mut provider, model, 0.0, other);
+        }
+        assert_eq!(provider.models[&model].runs.len(), MAX_RUNS);
+    }
+
+    #[test]
+    fn a_frames_box_holds_what_is_far_from_every_bone() {
+        let folder = Folder::new("box");
+        let (mut provider, model) = opened(&folder, &[]);
+        let frame = scene(&mut provider, model, 0.0, json!({}));
+        let bounds = frame.bounds.unwrap();
+        // The sample's first vertex is 4 m to the side of its bones.
+        assert!(bounds.max[0] >= 50.0 * scene::UNIT, "{bounds:?}");
+        let (least, greatest) = provider.models[&model].scene.bounds;
+        for axis in 0..3 {
+            assert!(bounds.min[axis] <= least[axis], "{bounds:?}");
+            assert!(bounds.max[axis] >= greatest[axis], "{bounds:?}");
+        }
     }
 
     #[test]

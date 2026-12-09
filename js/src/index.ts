@@ -87,6 +87,11 @@ export interface MmdProps extends Common {
   /**
    * Keyframed turns and moves of bones, by their names in the model, on
    * top of the motions. The physics follows them: a nod swings the hair.
+   * Give the same tracks on every frame, as keyframes over the sequence:
+   * the physics starts over from the sequence's start whenever `tracks`
+   * or `motions` change, so ones computed from the current frame make
+   * every frame simulate from the start. `bones` is for values that
+   * change by the frame.
    */
   tracks?: Record<string, MmdTrack>;
   /**
