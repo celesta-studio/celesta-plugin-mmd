@@ -33,3 +33,7 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked
+      # Spike 3: what a step costs on this runner. A hosted runner's
+      # timings are rough; the table is read from the job's log.
+      - run: cargo run --release --locked --bin spike-cost
+      - run: cargo run --release --locked --example boundary
