@@ -17,7 +17,7 @@ import { Mmd } from '@celesta-plugin/celesta-studio.mmd';
 export default function Root() {
   return (
     <Composition width={1920} height={1080} fps={30} durationInFrames={3000}>
-      <Mmd src="./model/model.pmx" motion="./dance.vmd" camera="./camera.vmd" />
+      <Mmd src="./model/model.pmx" motion="./dance.vmd" cameraMotion="./camera.vmd" />
     </Composition>
   );
 }
@@ -40,7 +40,9 @@ the model's comment as a notice when it opens one, and enforces nothing.
 | `morphs` | Morphs set by hand, by name, from 0 to 1. They win over everything else. |
 | `mouth`, `lipSync`, `mouthSmoothing` | The mouth, as `<Vrm>` takes it: a vowel shape, vowel weights, or a lip-sync track. Sets the morphs `あ`, `い`, `う`, `え`, `お` (`vowelMorphs` names others). |
 | `blink` | Seeded automatic blinks on the morph `まばたき` (`blinkMorph` names another). Off by default, since a dance's motion usually blinks itself. |
-| `camera` | A `.vmd` with a camera's motion, and a light's if it has one. Without it the model is seen whole from the front under MikuMikuDance's own light. |
+| `cameraMotion` | A `.vmd` with a camera's motion, and a light's if it has one. |
+| `camera` | A framing (`'full'`, the default: the whole model from the front; `'bust'`; `'face'`) or a camera of its own, `{ position, target, fov? }`, in metres with +Y up and the model facing +Z. It can change by the frame, and wins over `cameraMotion`. |
+| `light` | `{ direction, color? }` in place of MikuMikuDance's own light, or of `cameraMotion`'s. |
 | `selfShadow` | A model drawn alone shadows itself. Inside a `<Scene3D>` the space's `shadows` decides. |
 | `physics` | `false` leaves hair and skirts unsimulated. |
 

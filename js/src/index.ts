@@ -58,6 +58,27 @@ export interface MmdTrack {
   z?: MmdKeyframe[];
 }
 
+/** A camera placed in the model's space: metres, +Y up, the model facing +Z. */
+export interface MmdCameraView {
+  position: [number, number, number];
+  /** The point it looks at; not `position`. */
+  target: [number, number, number];
+  /** The vertical field of view in degrees. Default 30. */
+  fov?: number;
+  /** Default 0.05. */
+  near?: number;
+  /** Default 500. */
+  far?: number;
+}
+
+/** A light, as MikuMikuDance has one. */
+export interface MmdLight {
+  /** Where the light travels, in the model's space: metres, +Y up, the model facing +Z. */
+  direction: [number, number, number];
+  /** `#rgb` or `#rrggbb`. Default MikuMikuDance's own, `#9a9a9a`. */
+  color?: string;
+}
+
 /** The five vowels of a mouth. */
 export type MmdVowel = 'a' | 'i' | 'u' | 'e' | 'o';
 
@@ -83,7 +104,19 @@ export interface MmdProps extends Common {
    * layer is seen through it; inside a `<Scene3D>` the model offers it to
    * the space.
    */
-  camera?: AssetInput;
+  cameraMotion?: AssetInput;
+  /**
+   * A framing of the model (`'full'`, the default; `'bust'` and `'face'`
+   * are around its `頭` bone at rest), or a camera of its own. It wins
+   * over a `cameraMotion`'s camera. Inside a `<Scene3D>` the model offers
+   * it to the space.
+   */
+  camera?: 'full' | 'bust' | 'face' | MmdCameraView;
+  /**
+   * A light in place of MikuMikuDance's own, or of a `cameraMotion`'s.
+   * Inside a `<Scene3D>` the model offers it to the space.
+   */
+  light?: MmdLight;
   /**
    * Keyframed turns and moves of bones, by their names in the model, on
    * top of the motions. The physics follows them: a nod swings the hair.
@@ -151,6 +184,9 @@ export interface MmdData {
   /** By morph name: all five vowels. */
   mouth?: Record<string, number>;
   blink?: { morph: string; weight: number };
+  camera?: MmdProps['camera'];
+  /** `color` as the painted values, each from 0 to 1. */
+  light?: { direction: [number, number, number]; color?: [number, number, number] };
   selfShadow?: true;
   physics?: false;
 }
@@ -167,7 +203,9 @@ const OWN_PROPS = [
   'pose',
   'motion',
   'motions',
+  'cameraMotion',
   'camera',
+  'light',
   'tracks',
   'bones',
   'morphs',
@@ -191,8 +229,9 @@ export function Mmd(props: MmdProps): React.ReactElement {
 /**
  * The `<PluginLayer>` it renders: the common props, the model as asset
  * `model`, each motion's `.vmd` as asset `motion<i>`, and `mmdData`. As a
- * `member` of a `<Scene3D>` it offers the space its camera and light when
- * it was given a camera's motion.
+ * `member` of a `<Scene3D>` it offers the space a camera and a light only
+ * when it was given them: by `camera`, by `light`, or both by
+ * `cameraMotion`.
  */
 export function mmdElementProps(props: MmdProps, frame: number, fps: number, member = false): PluginLayerProps {
   const rest: Record<string, unknown> = { ...props };
@@ -203,17 +242,24 @@ export function mmdElementProps(props: MmdProps, frame: number, fps: number, mem
     if (clipIndex(motions, index) === index) clips[`motion${index}`] = motion.src;
   });
   const data = frameData(props, frame, fps, motions);
+  // A camera's motion brings a light with it, MikuMikuDance's own when
+  // the file has none.
+  const moved = props.cameraMotion !== undefined;
+  const offers = [
+    ...(moved || props.camera !== undefined ? (['camera'] as const) : []),
+    ...(moved || props.light !== undefined ? (['lights'] as const) : []),
+  ];
   return {
     ...(rest as Omit<PluginLayerProps, 'plugin'>),
     plugin: 'celesta-studio.mmd',
     assets: {
       model: props.src,
       ...(props.pose !== undefined ? { pose: props.pose } : {}),
-      ...(props.camera !== undefined ? { camera: props.camera } : {}),
+      ...(props.cameraMotion !== undefined ? { camera: props.cameraMotion } : {}),
       ...clips,
     },
     ...(Object.keys(data).length > 0 ? { data: data as unknown as JsonValue } : {}),
-    ...(member && props.camera !== undefined ? { offers: ['camera', 'lights'] } : {}),
+    ...(member && offers.length ? { offers } : {}),
   };
 }
 
@@ -268,9 +314,27 @@ function frameData(props: MmdProps, frame: number, fps: number, motionList: MmdM
           },
         }
       : {}),
+    ...(props.camera !== undefined ? { camera: props.camera } : {}),
+    ...(props.light !== undefined
+      ? {
+          light: {
+            direction: props.light.direction,
+            ...(props.light.color !== undefined ? { color: paintedColor(props.light.color) } : {}),
+          },
+        }
+      : {}),
     ...(props.selfShadow ? { selfShadow: true } : {}),
     ...(props.physics === false ? { physics: false } : {}),
   };
+}
+
+/** `#rgb` or `#rrggbb` as its three values from 0 to 1, as painted. */
+function paintedColor(color: string): [number, number, number] {
+  const match = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(color);
+  if (!match) throw new Error('Mmd light color is #rgb or #rrggbb');
+  const hex = match[1].length === 3 ? [...match[1]].map((digit) => digit + digit).join('') : match[1];
+  const channel = (index: number) => parseInt(hex.slice(index * 2, index * 2 + 2), 16) / 255;
+  return [channel(0), channel(1), channel(2)];
 }
 
 const TRACK_AXES = ['pitch', 'yaw', 'roll', 'x', 'y', 'z'] as const;
@@ -365,7 +429,7 @@ export interface MmdCameraProps {
  */
 export function MmdCamera({ src }: MmdCameraProps): React.ReactElement {
   if (useScene3D() === null) {
-    throw new Error('<MmdCamera> belongs inside a <Scene3D>; a model alone takes `camera` on <Mmd>');
+    throw new Error('<MmdCamera> belongs inside a <Scene3D>; a model alone takes `cameraMotion` on <Mmd>');
   }
   return React.createElement(PluginLayer, {
     plugin: 'celesta-studio.mmd',

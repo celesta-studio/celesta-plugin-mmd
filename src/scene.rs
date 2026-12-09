@@ -603,6 +603,33 @@ pub fn camera(view: &CameraView) -> Camera {
     }
 }
 
+/// A camera at `position` that looks at `target`, both in Celesta's space,
+/// with `fov` its vertical field of view in radians.
+pub fn placed(position: Vec3, target: Vec3, fov: f32, near: f32, far: f32) -> Camera {
+    // A camera straight above or below its target has no "up" of its own.
+    let along = (target - position).normalize_or_zero();
+    let up = if along.cross(Vec3::Y).length_squared() < 1e-6 {
+        Vec3::Z
+    } else {
+        Vec3::Y
+    };
+    Camera {
+        view: Mat4::look_at_rh(position, target, up).to_cols_array(),
+        projection: Projection::Perspective {
+            yfov: fov,
+            near,
+            far,
+        },
+    }
+}
+
+/// A camera before the model, level with `centre` (in Celesta's space),
+/// that holds `height` metres around it from top to bottom.
+pub fn framed(centre: Vec3, height: f32) -> Camera {
+    let distance = height / 2.0 / (FOV / 2.0).tan();
+    placed(centre + Vec3::Z * distance, centre, FOV, 0.05, 200.0)
+}
+
 /// What a frame is seen with and lit by.
 pub struct Staging {
     /// A camera of the motion's; without one the model is seen whole from
@@ -611,9 +638,10 @@ pub struct Staging {
     /// A light's colour and the way it travels, in MMD's space; without
     /// one, MikuMikuDance's own.
     pub light: Option<(Vec3, Vec3)>,
-    /// Whether the frame answers with a camera and a light at all: a
-    /// member of a shared 3D space that brings neither does not.
-    pub given: bool,
+    /// Whether the frame answers with a camera at all, and with a light:
+    /// a member of a shared 3D space brings only what it was given.
+    pub sees: bool,
+    pub lit: bool,
     /// The box that holds the posed model, least corner then greatest, in
     /// Celesta's space: what a space fits its shadow map around.
     pub bounds: Option<([f32; 3], [f32; 3])>,
@@ -673,8 +701,8 @@ pub fn frame(
     };
     SceneFrame {
         canvas: None,
-        camera: staging.given.then(|| staging.camera.unwrap_or(fitted)),
-        lights: staging.given.then(|| Lights {
+        camera: staging.sees.then(|| staging.camera.unwrap_or(fitted)),
+        lights: staging.lit.then(|| Lights {
             directional: vec![DirectionalLight {
                 direction: direction(travels.to_array()),
                 // In linear light, as every frame's lights are; the
@@ -692,7 +720,7 @@ pub fn frame(
             ambient: [[0.0; 3]; 9],
         }),
         // Around the posed model, or the model at rest.
-        shadow: (staging.given && staging.shadow).then(|| {
+        shadow: (staging.lit && staging.shadow).then(|| {
             let (min, max) = staging.bounds.unwrap_or(scene.bounds);
             let travels = Vec3::new(travels.x, travels.y, -travels.z);
             ShadowProjection {

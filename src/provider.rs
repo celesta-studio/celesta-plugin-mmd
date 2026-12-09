@@ -8,7 +8,8 @@ use crate::skeleton::{BonePose, Skeleton};
 use crate::tracks::{self, Tracks};
 use crate::{pmd, pmx, scene, textures};
 use celesta_plugin::{
-    ContentFrame, ContentProvider, ModelId, Notice, NoticeLevel, Opened, PluginError, SpaceInputs,
+    Camera, ContentFrame, ContentProvider, ModelId, Notice, NoticeLevel, Opened, PluginError,
+    SpaceInputs,
 };
 use glam::{Quat, Vec3};
 use serde_json::Value;
@@ -260,6 +261,86 @@ fn simulated(animated: &Arc<Animated>, placed: &Arc<Playing>) -> Option<Stepper<
         })
     };
     Some(Stepper::new(build, drive, STEP as f32))
+}
+
+/// Three finite numbers of `value`.
+fn triple(value: Option<&Value>) -> Option<Vec3> {
+    let numbers = value?.as_array()?;
+    let read = |index: usize| numbers.get(index)?.as_f64().map(|number| number as f32);
+    let triple = Vec3::new(read(0)?, read(1)?, read(2)?);
+    (numbers.len() == 3 && triple.is_finite()).then_some(triple)
+}
+
+/// A frame's `camera`: `None` without one; `Some(None)` for the whole
+/// model from the front, as without one, but a camera all the same; else
+/// the camera it places, or frames the model's head with.
+fn view(data: Option<&Value>, animated: &Animated) -> Result<Option<Option<Camera>>, String> {
+    let Some(data) = data else {
+        return Ok(None);
+    };
+    if let Some(framing) = data.as_str() {
+        // (What is in the middle, above the head bone; the height held.)
+        let (above, height) = match framing {
+            "full" => return Ok(Some(None)),
+            "bust" => (-0.06, 0.7),
+            "face" => (0.07, 0.34),
+            other => return Err(format!("camera `{other}`: full, bust, or face")),
+        };
+        // A model without a head is seen whole.
+        let head = animated.names.iter().position(|(name, _)| name == "頭");
+        return Ok(Some(head.map(|head| {
+            let at = animated.skeleton.rest(head) * scene::UNIT;
+            scene::framed(Vec3::new(at.x, at.y + above, -at.z), height)
+        })));
+    }
+    let position = triple(data.get("position")).ok_or("camera.position is three numbers")?;
+    let target = triple(data.get("target")).ok_or("camera.target is three numbers")?;
+    if position.distance(target) < 1e-6 {
+        return Err("camera.target is where the camera is".to_owned());
+    }
+    let number = |key: &str, default: f32| match data.get(key) {
+        None => Ok(default),
+        Some(value) => value
+            .as_f64()
+            .map(|value| value as f32)
+            .filter(|value| value.is_finite() && *value > 0.0)
+            .ok_or(format!("camera.{key} is a number above 0")),
+    };
+    let (fov, near, far) = (
+        number("fov", 30.0)?,
+        number("near", 0.05)?,
+        number("far", 500.0)?,
+    );
+    if fov >= 180.0 {
+        return Err("camera.fov is less than 180 degrees".to_owned());
+    }
+    if near >= far {
+        return Err("camera.near is less than camera.far".to_owned());
+    }
+    Ok(Some(Some(scene::placed(
+        position,
+        target,
+        fov.to_radians(),
+        near,
+        far,
+    ))))
+}
+
+/// A frame's `light`: its colour, as painted values, and the way it
+/// travels, in MikuMikuDance's space. `None` without one.
+fn light(data: Option<&Value>) -> Result<Option<(Vec3, Vec3)>, String> {
+    let Some(data) = data else {
+        return Ok(None);
+    };
+    let travels = triple(data.get("direction"))
+        .and_then(Vec3::try_normalize)
+        .ok_or("light.direction is three numbers, not all 0")?;
+    let color = match data.get("color") {
+        None => Vec3::splat(154.0 / 255.0),
+        Some(color) => triple(Some(color)).ok_or("light.color is three numbers")?,
+    };
+    // Celesta's space is MikuMikuDance's with Z the other way.
+    Ok(Some((color, Vec3::new(travels.x, travels.y, -travels.z))))
 }
 
 /// The most runs a model keeps: as many layers may place one model's
@@ -581,15 +662,21 @@ impl ContentProvider for MmdProvider {
         // MikuMikuDance's own. In a shared 3D space it brings a camera and
         // a light only when it was given their motion: the component
         // declares the offers by the same rule.
+        // What the composition sets by hand wins over the motion's.
         let at = time * FRAMES_PER_SECOND;
+        let placed = view(data.get("camera"), &animated).map_err(failed)?;
+        let lit = light(data.get("light")).map_err(failed)?;
+        let moved = loaded.staging.as_ref();
         let staging = scene::Staging {
-            camera: loaded
-                .staging
-                .as_ref()
-                .and_then(|motion| motion.camera(at))
-                .map(|view| scene::camera(&view)),
-            light: loaded.staging.as_ref().and_then(|motion| motion.light(at)),
-            given: space.is_none() || loaded.staging.is_some(),
+            sees: space.is_none() || moved.is_some() || placed.is_some(),
+            lit: space.is_none() || moved.is_some() || lit.is_some(),
+            camera: match placed {
+                Some(camera) => camera,
+                None => moved
+                    .and_then(|motion| motion.camera(at))
+                    .map(|view| scene::camera(&view)),
+            },
+            light: lit.or_else(|| moved.and_then(|motion| motion.light(at))),
             bounds,
             // A shared 3D space has a shadow map of its own.
             shadow: space.is_none()
@@ -823,6 +910,114 @@ mod tests {
             assert!(bounds.min[axis] <= least[axis], "{bounds:?}");
             assert!(bounds.max[axis] >= greatest[axis], "{bounds:?}");
         }
+    }
+
+    /// Where the camera of `frame` stands and the point of the model it
+    /// has in the middle of its view, `ahead` metres before it.
+    fn seen(frame: &SceneFrame, ahead: f32) -> (Vec3, Vec3) {
+        let camera = frame.camera.as_ref().unwrap();
+        let place = glam::Mat4::from_cols_array(&camera.view).inverse();
+        let eye = place.w_axis.truncate();
+        (eye, place.transform_point3(Vec3::new(0.0, 0.0, -ahead)))
+    }
+
+    #[test]
+    fn a_camera_stands_where_the_composition_puts_it() {
+        let folder = Folder::new("camera-placed");
+        let (mut provider, model) = opened(&folder, &[]);
+        let data = json!({ "camera": { "position": [1.0, 2.0, 3.0], "target": [1.0, 2.0, 0.0], "fov": 40 } });
+        let frame = scene(&mut provider, model, 0.0, data);
+        let (eye, middle) = seen(&frame, 3.0);
+        assert!(eye.abs_diff_eq(Vec3::new(1.0, 2.0, 3.0), 1e-5), "{eye}");
+        assert!(
+            middle.abs_diff_eq(Vec3::new(1.0, 2.0, 0.0), 1e-5),
+            "{middle}"
+        );
+        match frame.camera.unwrap().projection {
+            celesta_plugin::Projection::Perspective { yfov, .. } => {
+                assert!((yfov - 40_f32.to_radians()).abs() < 1e-6)
+            }
+            other => panic!("{other:?}"),
+        }
+        for bad in [
+            json!({ "camera": "close" }),
+            json!({ "camera": { "position": [0, 0, 1] } }),
+            json!({ "camera": { "position": [0, 0, 1], "target": [0, 0, 1] } }),
+            json!({ "camera": { "position": [0, 0, 1], "target": [0, 0, 0], "fov": 180 } }),
+            json!({ "camera": { "position": [0, 0, "far"], "target": [0, 0, 0] } }),
+            json!({ "camera": { "position": [0, 0, 1], "target": [0, 0, 0], "near": 2, "far": 1 } }),
+            json!({ "light": { "direction": [0, 0, 0] } }),
+            json!({ "light": { "direction": [0, -1, 0], "color": [1, 1] } }),
+        ] {
+            assert!(provider.frame(model, 0.0, &bad, None).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_framing_looks_at_the_head_from_the_front() {
+        let folder = Folder::new("camera-framed");
+        let (mut provider, model) = opened(&folder, &[]);
+        let head = {
+            let animated = &provider.models[&model].animated;
+            let bone = animated.names.iter().position(|(name, _)| name == "頭");
+            let at = animated.skeleton.rest(bone.unwrap()) * scene::UNIT;
+            Vec3::new(at.x, at.y, -at.z)
+        };
+        let distance = |provider: &mut MmdProvider, camera: &str| {
+            let frame = scene(provider, model, 0.0, json!({ "camera": camera }));
+            let (eye, _) = seen(&frame, 1.0);
+            // Before the model, which faces +Z, level with what it frames.
+            assert!(eye.z > head.z, "{camera}: {eye}");
+            assert!((eye.x - head.x).abs() < 1e-5, "{camera}: {eye}");
+            assert!((eye.y - head.y).abs() < 0.2, "{camera}: {eye}");
+            eye.z - head.z
+        };
+        let (face, bust) = (
+            distance(&mut provider, "face"),
+            distance(&mut provider, "bust"),
+        );
+        assert!(face < bust, "{face} {bust}");
+        // The whole model, as without a camera.
+        let whole = scene(&mut provider, model, 0.0, json!({ "camera": "full" }));
+        assert_eq!(
+            whole.camera,
+            scene(&mut provider, model, 0.0, json!({})).camera
+        );
+    }
+
+    #[test]
+    fn a_light_travels_the_way_the_composition_says() {
+        let folder = Folder::new("light");
+        let (mut provider, model) = opened(&folder, &[]);
+        let data = json!({ "light": { "direction": [0.0, -2.0, 0.0], "color": [1.0, 0.5, 0.0] } });
+        let lights = scene(&mut provider, model, 0.0, data).lights.unwrap();
+        let light = &lights.directional[0];
+        assert!(Vec3::from(light.direction).abs_diff_eq(Vec3::NEG_Y, 1e-5));
+        // In linear light, from the painted values.
+        assert_eq!(light.color[0], 1.0);
+        assert!((light.color[1] - 0.21404114).abs() < 1e-5);
+        assert_eq!(light.color[2], 0.0);
+    }
+
+    #[test]
+    fn a_member_of_a_space_brings_only_what_it_was_given() {
+        let folder = Folder::new("member");
+        let (mut provider, model) = opened(&folder, &[]);
+        let space = SpaceInputs {
+            canvas: [1920.0, 1080.0],
+            camera: None,
+            lights: None,
+        };
+        let mut member = |data: Value| match provider.frame(model, 0.0, &data, Some(&space)) {
+            Ok(ContentFrame::Scene(frame)) => (frame.camera.is_some(), frame.lights.is_some()),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(member(json!({})), (false, false));
+        assert_eq!(member(json!({ "camera": "face" })), (true, false));
+        assert_eq!(
+            member(json!({ "light": { "direction": [0, -1, 0] } })),
+            (false, true)
+        );
     }
 
     #[test]
