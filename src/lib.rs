@@ -5,6 +5,7 @@ pub mod physics;
 pub mod pmx;
 mod provider;
 pub mod scene;
+pub mod skeleton;
 pub mod textures;
 
 pub use provider::{MmdProvider, PLUGIN};
