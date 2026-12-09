@@ -80,6 +80,11 @@ struct State {
 /// The most times an IK chain is iterated, whatever the model says.
 const MAX_IK_ITERATIONS: u32 = 256;
 
+/// The most links of an IK chain that are solved. MikuMikuDance's models
+/// have a handful; a file that claims thousands would make every frame
+/// cost links × iterations × the bones below them.
+const MAX_IK_LINKS: usize = 64;
+
 impl Skeleton {
     pub fn new(model: &pmx::Model) -> Self {
         let index = |bone: i32| {
@@ -114,16 +119,30 @@ impl Skeleton {
                         Some(Ik {
                             target: index(ik.target)?,
                             iterations: (ik.iterations.max(0) as u32).min(MAX_IK_ITERATIONS),
-                            limit_angle: ik.limit_angle,
+                            // A file may hold anything: a limit that is
+                            // not a number, or negative, is no limit or
+                            // its size.
+                            limit_angle: if ik.limit_angle.is_finite() {
+                                ik.limit_angle.abs()
+                            } else {
+                                std::f32::consts::PI
+                            },
                             links: ik
                                 .links
                                 .iter()
+                                .take(MAX_IK_LINKS)
                                 .filter_map(|link| {
                                     Some(IkLink {
                                         bone: index(link.bone)?,
+                                        // In order, and only when every
+                                        // number is one.
                                         limits: link
                                             .limits
-                                            .map(|(low, high)| (Vec3::from(low), Vec3::from(high))),
+                                            .map(|(low, high)| (Vec3::from(low), Vec3::from(high)))
+                                            .filter(|(low, high)| {
+                                                low.is_finite() && high.is_finite()
+                                            })
+                                            .map(|(low, high)| (low.min(high), low.max(high))),
                                     })
                                 })
                                 .collect(),
@@ -133,17 +152,29 @@ impl Skeleton {
             })
             .collect();
         // A parent chain that comes back to its bone would never end: such
-        // a bone has no parent.
-        for bone in 0..bones.len() {
-            let mut ancestor = bones[bone].parent;
-            let mut steps = 0;
-            while let Some(at) = ancestor {
-                steps += 1;
-                if at == bone || steps > bones.len() {
-                    bones[bone].parent = None;
-                    break;
+        // a bone has no parent. Each bone is walked from once: 0 not seen,
+        // 1 on the chain being walked, 2 known to reach a root.
+        let mut seen = vec![0_u8; bones.len()];
+        for start in 0..bones.len() {
+            let mut chain = Vec::new();
+            let mut at = Some(start);
+            while let Some(bone) = at {
+                match seen[bone] {
+                    0 => {
+                        seen[bone] = 1;
+                        chain.push(bone);
+                        at = bones[bone].parent;
+                    }
+                    // Back on this chain: cut the loop here.
+                    1 => {
+                        bones[*chain.last().expect("the bone that led back")].parent = None;
+                        break;
+                    }
+                    _ => break,
                 }
-                ancestor = bones[at].parent;
+            }
+            for bone in chain {
+                seen[bone] = 2;
             }
         }
         for bone in 0..bones.len() {
@@ -641,6 +672,38 @@ mod tests {
             let found = decompose(matrix, angles);
             assert!(found.abs_diff_eq(angles, 1e-4), "{found} for {angles}");
         }
+    }
+
+    #[test]
+    fn ik_numbers_a_file_should_not_hold_do_not_stop_the_solver() {
+        let mut ik = bone([0.0, -2.0, 0.0], -1);
+        ik.flags = pmx::Bone::IK;
+        ik.ik = Some(pmx::Ik {
+            target: 2,
+            iterations: i32::MAX,
+            limit_angle: f32::NAN,
+            links: vec![
+                // Limits the wrong way round, and one that is no number.
+                pmx::IkLink {
+                    bone: 1,
+                    limits: Some(([0.5, 0.2, 0.0], [-0.5, -0.2, 0.0])),
+                },
+                pmx::IkLink {
+                    bone: 0,
+                    limits: Some(([f32::NAN, 0.0, 0.0], [1.0, 0.0, 0.0])),
+                },
+            ],
+        });
+        let skeleton = Skeleton::new(&model(vec![
+            bone([0.0, 0.0, 0.0], -1),
+            bone([0.0, -1.0, -0.1], 0),
+            bone([0.0, -2.0, 0.0], 1),
+            ik,
+        ]));
+        let mut poses = vec![BonePose::default(); 4];
+        poses[3].translation = Vec3::new(0.2, 0.5, -0.3);
+        let globals = skeleton.evaluate(&poses);
+        assert!(globals.iter().all(|global| global.is_finite()));
     }
 
     #[test]

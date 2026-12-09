@@ -1,12 +1,15 @@
 //! What answers Celesta: opens a model and gives its frames.
 
+use crate::motion::{self, FRAMES_PER_SECOND, Motion};
+use crate::skeleton::{BonePose, Skeleton};
 use crate::{pmx, scene};
 use celesta_plugin::{
     ContentFrame, ContentProvider, ModelId, Notice, NoticeLevel, Opened, PluginError, SpaceInputs,
 };
+use glam::{Quat, Vec3};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// The plugin's id.
 pub const PLUGIN: &str = "celesta-studio.mmd";
@@ -18,10 +21,25 @@ fn failed(message: String) -> PluginError {
     }
 }
 
+fn read(path: &Path) -> Result<Vec<u8>, PluginError> {
+    std::fs::read(path).map_err(|error| failed(format!("{}: {error}", path.display())))
+}
+
+/// A model that was opened, with the pose and motion it was opened with.
+struct Loaded {
+    scene: scene::Scene,
+    skeleton: Skeleton,
+    /// Each bone's name, and its name as a VMD writes it.
+    names: Vec<(String, Vec<u8>)>,
+    /// What a VPD pose gives each bone, by bone.
+    pose: Vec<Option<BonePose>>,
+    motion: Option<Motion>,
+}
+
 #[derive(Default)]
 pub struct MmdProvider {
     next: u64,
-    models: HashMap<ModelId, scene::Scene>,
+    models: HashMap<ModelId, Loaded>,
 }
 
 impl ContentProvider for MmdProvider {
@@ -36,11 +54,9 @@ impl ContentProvider for MmdProvider {
         let path = assets
             .get("model")
             .ok_or_else(|| failed("no `model` asset".to_owned()))?;
-        let bytes =
-            std::fs::read(path).map_err(|error| failed(format!("{}: {error}", path.display())))?;
-        let model =
-            pmx::read(&bytes).map_err(|error| failed(format!("{}: {error}", path.display())))?;
-        let folder = path.parent().unwrap_or(std::path::Path::new("."));
+        let named = |error: String, path: &Path| failed(format!("{}: {error}", path.display()));
+        let model = pmx::read(&read(path)?).map_err(|error| named(error.0, path))?;
+        let folder = path.parent().unwrap_or(Path::new("."));
         let scene = scene::build(&model, folder);
         // MMD models keep their terms in a readme beside them, and often
         // in the comment.
@@ -53,10 +69,50 @@ impl ContentProvider for MmdProvider {
             ),
         }];
         notices.extend(scene.notices.iter().cloned());
+
+        let names: Vec<(String, Vec<u8>)> = model
+            .bones
+            .iter()
+            .map(|bone| (bone.name.clone(), motion::vmd_name(&bone.name)))
+            .collect();
+        let pose = match assets.get("pose") {
+            Some(path) => {
+                let read = motion::read_pose(&read(path)?).map_err(|error| named(error, path))?;
+                let unknown = read
+                    .keys()
+                    .filter(|name| !names.iter().any(|(bone, _)| bone == *name))
+                    .count();
+                if unknown > 0 {
+                    notices.push(Notice {
+                        level: NoticeLevel::Warning,
+                        message: format!("the pose names {unknown} bones the model does not have"),
+                    });
+                }
+                names
+                    .iter()
+                    .map(|(name, _)| read.get(name).copied())
+                    .collect()
+            }
+            None => vec![None; names.len()],
+        };
+        let motion = match assets.get("motion") {
+            Some(path) => Some(Motion::read(&read(path)?).map_err(|error| named(error, path))?),
+            None => None,
+        };
+
         self.next += 1;
         let id = ModelId(self.next);
         let content = scene.model.clone().into();
-        self.models.insert(id, scene);
+        self.models.insert(
+            id,
+            Loaded {
+                scene,
+                skeleton: Skeleton::new(&model),
+                names,
+                pose,
+                motion,
+            },
+        );
         Ok(Opened {
             model: id,
             content,
@@ -68,13 +124,65 @@ impl ContentProvider for MmdProvider {
         &mut self,
         model: ModelId,
         time: f64,
-        _data: &Value,
+        data: &Value,
         _space: Option<&SpaceInputs>,
     ) -> Result<ContentFrame, PluginError> {
-        let scene = self
+        let loaded = self
             .models
             .get(&model)
             .ok_or_else(|| failed(format!("no model {}", model.0)))?;
-        Ok(scene::rest_frame(scene, time).into())
+        if !time.is_finite() {
+            return Err(failed(format!("the time is {time}")));
+        }
+        let at = time.max(0.0) * FRAMES_PER_SECOND;
+        // The pose, then what the motion has keyframes for, then what the
+        // composition sets by hand.
+        let mut poses: Vec<BonePose> = loaded
+            .names
+            .iter()
+            .zip(&loaded.pose)
+            .map(|((_, vmd), pose)| {
+                loaded
+                    .motion
+                    .as_ref()
+                    .and_then(|motion| motion.bone(vmd, at))
+                    .or(*pose)
+                    .unwrap_or_default()
+            })
+            .collect();
+        if let Some(bones) = data.get("bones").and_then(Value::as_object) {
+            for (name, set) in bones {
+                let Some(bone) = loaded.names.iter().position(|(bone, _)| bone == name) else {
+                    continue;
+                };
+                let numbers = |key: &str, count: usize| -> Option<Vec<f32>> {
+                    let values: Vec<f32> = set
+                        .get(key)?
+                        .as_array()?
+                        .iter()
+                        .filter_map(|value| value.as_f64().map(|value| value as f32))
+                        .collect();
+                    (values.len() == count && values.iter().all(|value| value.is_finite()))
+                        .then_some(values)
+                };
+                if let Some(t) = numbers("translation", 3) {
+                    poses[bone].translation = Vec3::new(t[0], t[1], t[2]);
+                }
+                if let Some(r) = numbers("rotation", 4) {
+                    let rotation = Quat::from_xyzw(r[0], r[1], r[2], r[3]);
+                    if rotation.length_squared() > 0.0 {
+                        poses[bone].rotation = rotation.normalize();
+                    }
+                }
+            }
+        }
+        let skins = loaded
+            .skeleton
+            .evaluate(&poses)
+            .into_iter()
+            .enumerate()
+            .map(|(bone, global)| scene::skin(loaded.skeleton.skinning(bone, global)))
+            .collect();
+        Ok(scene::frame(&loaded.scene, time, skins).into())
     }
 }

@@ -1,6 +1,7 @@
 //! The MMD plugin for Celesta: draws MikuMikuDance models (PMX) as 3D
 //! scenes from a process of its own.
 
+pub mod motion;
 pub mod physics;
 pub mod pmx;
 mod provider;

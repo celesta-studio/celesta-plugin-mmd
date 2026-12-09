@@ -15,6 +15,7 @@ use celesta_plugin::{
     Sampler, SceneFrame, SceneModel, SceneShader, SceneTexture, ShaderTexture, Skin, TextureSource,
     Wrap,
 };
+use glam::{Mat4, Vec3};
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -301,9 +302,19 @@ const IDENTITY: [f32; 16] = [
     1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
 ];
 
-/// The model at rest: every bone where the file puts it, seen whole from
-/// the front under MikuMikuDance's own light.
-pub fn rest_frame(scene: &Scene, time: f64) -> SceneFrame {
+/// A skinning matrix of MMD's space in Celesta's: what it does to a point,
+/// done to the point's mirror image in metres.
+pub fn skin(matrix: Mat4) -> [f32; 16] {
+    let mirror = Mat4::from_scale(Vec3::new(1.0, 1.0, -1.0));
+    let mut scaled = matrix;
+    scaled.w_axis = (matrix.w_axis.truncate() * UNIT).extend(1.0);
+    (mirror * scaled * mirror).to_cols_array()
+}
+
+/// The model with each bone's skinning matrix `skins` (in Celesta's space,
+/// one per bone), seen whole from the front under MikuMikuDance's own
+/// light. The camera is fitted to the model at rest.
+pub fn frame(scene: &Scene, time: f64, skins: Vec<[f32; 16]>) -> SceneFrame {
     let (least, greatest) = scene.bounds;
     let centre: [f32; 3] = std::array::from_fn(|axis| (least[axis] + greatest[axis]) / 2.0);
     let height = (greatest[1] - least[1]).max(0.1);
@@ -319,6 +330,8 @@ pub fn rest_frame(scene: &Scene, time: f64) -> SceneFrame {
     view[13] = -centre[1];
     view[14] = -(centre[2] + distance);
     let joints = scene.model.skins[0].joints as usize;
+    let mut skins = skins;
+    skins.resize(joints, IDENTITY);
     SceneFrame {
         canvas: None,
         camera: Some(Camera {
@@ -357,6 +370,6 @@ pub fn rest_frame(scene: &Scene, time: f64) -> SceneFrame {
                 params: None,
             })
             .collect(),
-        skins: vec![vec![IDENTITY; joints]],
+        skins: vec![skins],
     }
 }

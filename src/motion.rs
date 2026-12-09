@@ -1,0 +1,432 @@
+//! VMD motions and VPD poses: what MikuMikuDance animates a model with.
+//!
+//! Both name bones in Shift_JIS. A VMD's names are 15 bytes, cut wherever
+//! that falls (inside a character too), so a model's bone is matched by
+//! its name's Shift_JIS bytes cut to the same length.
+
+use crate::skeleton::BonePose;
+use glam::{Quat, Vec3};
+use std::collections::HashMap;
+
+/// The frames MikuMikuDance plays a second.
+pub const FRAMES_PER_SECOND: f64 = 30.0;
+
+/// The bytes of a name in a VMD's bone keyframe.
+const BONE_NAME: usize = 15;
+
+/// `name` in Shift_JIS.
+pub fn shift_jis(name: &str) -> Vec<u8> {
+    encoding_rs::SHIFT_JIS.encode(name).0.into_owned()
+}
+
+/// A model bone's name as a VMD writes it: its Shift_JIS bytes, at most
+/// 15 of them.
+pub fn vmd_name(name: &str) -> Vec<u8> {
+    let mut bytes = shift_jis(name);
+    bytes.truncate(BONE_NAME);
+    bytes
+}
+
+/// A fixed-length name field up to its first zero byte.
+fn field(bytes: &[u8]) -> &[u8] {
+    let end = bytes
+        .iter()
+        .position(|byte| *byte == 0)
+        .unwrap_or(bytes.len());
+    &bytes[..end]
+}
+
+/// How a value eases from one keyframe to the next: the two inner control
+/// points of a cubic Bézier curve from (0, 0) to (1, 1).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Ease {
+    x1: f32,
+    y1: f32,
+    x2: f32,
+    y2: f32,
+}
+
+impl Ease {
+    /// How far along the value is when the time is `x` of the way.
+    fn at(&self, x: f32) -> f32 {
+        if self.x1 == self.y1 && self.x2 == self.y2 {
+            return x;
+        }
+        let curve = |a: f32, b: f32, t: f32| {
+            let s = 1.0 - t;
+            3.0 * s * s * t * a + 3.0 * s * t * t * b + t * t * t
+        };
+        // The curve's `x` rises with `t`: halve the interval that holds it.
+        let (mut low, mut high) = (0.0_f32, 1.0_f32);
+        for _ in 0..24 {
+            let middle = (low + high) / 2.0;
+            if curve(self.x1, self.x2, middle) < x {
+                low = middle;
+            } else {
+                high = middle;
+            }
+        }
+        curve(self.y1, self.y2, (low + high) / 2.0)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct BoneKey {
+    frame: u32,
+    translation: Vec3,
+    rotation: Quat,
+    /// For X, Y, Z, and the rotation, into this key from the one before.
+    eases: [Ease; 4],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct MorphKey {
+    frame: u32,
+    weight: f32,
+}
+
+/// A VMD motion: keyframes by bone and by morph name, in frame order.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Motion {
+    bones: HashMap<Vec<u8>, Vec<BoneKey>>,
+    morphs: HashMap<Vec<u8>, Vec<MorphKey>>,
+    /// The last frame that has a keyframe.
+    pub last_frame: u32,
+}
+
+struct Reader<'a>(&'a [u8]);
+
+impl<'a> Reader<'a> {
+    fn take(&mut self, count: usize) -> Result<&'a [u8], String> {
+        if self.0.len() < count {
+            return Err("the motion ends before its data does".to_owned());
+        }
+        let (taken, rest) = self.0.split_at(count);
+        self.0 = rest;
+        Ok(taken)
+    }
+
+    fn u32(&mut self) -> Result<u32, String> {
+        Ok(u32::from_le_bytes(
+            self.take(4)?.try_into().expect("four bytes"),
+        ))
+    }
+
+    fn f32(&mut self) -> Result<f32, String> {
+        Ok(f32::from_le_bytes(
+            self.take(4)?.try_into().expect("four bytes"),
+        ))
+    }
+
+    /// A count of records of `size` bytes that the rest of the file holds.
+    fn count(&mut self, size: usize) -> Result<usize, String> {
+        let count = self.u32()? as usize;
+        if count
+            .checked_mul(size)
+            .is_none_or(|bytes| bytes > self.0.len())
+        {
+            return Err(format!(
+                "{count} keyframes in a motion with {} bytes left",
+                self.0.len()
+            ));
+        }
+        Ok(count)
+    }
+}
+
+impl Motion {
+    /// Reads a VMD file's bone and morph keyframes. Its camera, light, and
+    /// other sections are not read here.
+    pub fn read(bytes: &[u8]) -> Result<Self, String> {
+        let mut reader = Reader(bytes);
+        let header = reader.take(30)?;
+        if !header.starts_with(b"Vocaloid Motion Data") {
+            return Err("not a VMD file".to_owned());
+        }
+        // The model's name: 10 bytes in the first version, then 20.
+        let old = !header.starts_with(b"Vocaloid Motion Data 0002");
+        reader.take(if old { 10 } else { 20 })?;
+
+        let mut motion = Self::default();
+        for _ in 0..reader.count(111)? {
+            let name = field(reader.take(BONE_NAME)?).to_vec();
+            let frame = reader.u32()?;
+            let translation = Vec3::new(reader.f32()?, reader.f32()?, reader.f32()?);
+            let rotation =
+                Quat::from_xyzw(reader.f32()?, reader.f32()?, reader.f32()?, reader.f32()?);
+            let curve = reader.take(64)?;
+            // The first sixteen bytes are x1 of X, Y, Z, R; y1 of them; x2;
+            // y2.
+            let eases = std::array::from_fn(|value| {
+                let point = |index: usize| f32::from(curve[index * 4 + value].min(127)) / 127.0;
+                Ease {
+                    x1: point(0),
+                    y1: point(1),
+                    x2: point(2),
+                    y2: point(3),
+                }
+            });
+            let finite =
+                translation.is_finite() && rotation.is_finite() && rotation.length_squared() > 0.0;
+            if !finite {
+                continue;
+            }
+            motion.last_frame = motion.last_frame.max(frame);
+            motion.bones.entry(name).or_default().push(BoneKey {
+                frame,
+                translation,
+                rotation: rotation.normalize(),
+                eases,
+            });
+        }
+        // A motion may end after its bones.
+        if !reader.0.is_empty() {
+            for _ in 0..reader.count(23)? {
+                let name = field(reader.take(BONE_NAME)?).to_vec();
+                let (frame, weight) = (reader.u32()?, reader.f32()?);
+                if !weight.is_finite() {
+                    continue;
+                }
+                motion.last_frame = motion.last_frame.max(frame);
+                motion
+                    .morphs
+                    .entry(name)
+                    .or_default()
+                    .push(MorphKey { frame, weight });
+            }
+        }
+        for keys in motion.bones.values_mut() {
+            keys.sort_by_key(|key| key.frame);
+        }
+        for keys in motion.morphs.values_mut() {
+            keys.sort_by_key(|key| key.frame);
+        }
+        Ok(motion)
+    }
+
+    /// What the motion gives the bone a VMD calls `name` (`vmd_name`) at
+    /// `frame`, which may lie between frames. `None` for a bone it has no
+    /// keyframes for.
+    pub fn bone(&self, name: &[u8], frame: f64) -> Option<BonePose> {
+        let keys = self.bones.get(name)?;
+        let next = keys.partition_point(|key| f64::from(key.frame) <= frame);
+        let pose = |key: &BoneKey| BonePose {
+            translation: key.translation,
+            rotation: key.rotation,
+        };
+        Some(
+            match (
+                next.checked_sub(1).map(|before| &keys[before]),
+                keys.get(next),
+            ) {
+                (Some(before), Some(after)) => {
+                    let span = f64::from(after.frame - before.frame);
+                    let along = ((frame - f64::from(before.frame)) / span) as f32;
+                    let eased: [f32; 4] = std::array::from_fn(|value| after.eases[value].at(along));
+                    BonePose {
+                        translation: Vec3::new(
+                            before.translation.x
+                                + (after.translation.x - before.translation.x) * eased[0],
+                            before.translation.y
+                                + (after.translation.y - before.translation.y) * eased[1],
+                            before.translation.z
+                                + (after.translation.z - before.translation.z) * eased[2],
+                        ),
+                        rotation: before.rotation.slerp(after.rotation, eased[3]),
+                    }
+                }
+                (Some(only), None) | (None, Some(only)) => pose(only),
+                (None, None) => return None,
+            },
+        )
+    }
+
+    /// The weight the motion gives the morph a VMD calls `name` at
+    /// `frame`.
+    pub fn morph(&self, name: &[u8], frame: f64) -> Option<f32> {
+        let keys = self.morphs.get(name)?;
+        let next = keys.partition_point(|key| f64::from(key.frame) <= frame);
+        Some(
+            match (
+                next.checked_sub(1).map(|before| &keys[before]),
+                keys.get(next),
+            ) {
+                (Some(before), Some(after)) => {
+                    let span = f64::from(after.frame - before.frame);
+                    let along = ((frame - f64::from(before.frame)) / span) as f32;
+                    before.weight + (after.weight - before.weight) * along
+                }
+                (Some(only), None) | (None, Some(only)) => only.weight,
+                (None, None) => return None,
+            },
+        )
+    }
+}
+
+/// A VPD pose: what it gives each bone it names, by the bone's name.
+pub fn read_pose(bytes: &[u8]) -> Result<HashMap<String, BonePose>, String> {
+    let (text, _, _) = encoding_rs::SHIFT_JIS.decode(bytes);
+    if !text.trim_start().starts_with("Vocaloid Pose Data file") {
+        return Err("not a VPD file".to_owned());
+    }
+    // `Bone3{name`, then a line of three numbers and a line of four, each
+    // ended by `;` and maybe a comment.
+    let numbers = |line: &str| -> Option<Vec<f32>> {
+        line.split(';')
+            .next()?
+            .split(',')
+            .map(|number| number.trim().parse().ok())
+            .collect()
+    };
+    let mut poses = HashMap::new();
+    let mut lines = text.lines();
+    while let Some(line) = lines.next() {
+        let line = line.trim();
+        let Some((head, name)) = line.split_once('{') else {
+            continue;
+        };
+        if !head.starts_with("Bone") {
+            continue;
+        }
+        let translation = lines
+            .next()
+            .and_then(numbers)
+            .filter(|values| values.len() == 3);
+        let rotation = lines
+            .next()
+            .and_then(numbers)
+            .filter(|values| values.len() == 4);
+        let (Some(t), Some(r)) = (translation, rotation) else {
+            return Err(format!("bone `{name}` has no translation and rotation"));
+        };
+        let rotation = Quat::from_xyzw(r[0], r[1], r[2], r[3]);
+        let translation = Vec3::new(t[0], t[1], t[2]);
+        if !(translation.is_finite() && rotation.is_finite() && rotation.length_squared() > 0.0) {
+            return Err(format!("bone `{name}` is not finite"));
+        }
+        poses.insert(
+            name.trim().to_owned(),
+            BonePose {
+                translation,
+                rotation: rotation.normalize(),
+            },
+        );
+    }
+    Ok(poses)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A VMD with `keys` for one bone: frame, translation, rotation about
+    /// Z in radians, and the same curve for every value.
+    fn vmd(name: &str, keys: &[(u32, [f32; 3], f32, [u8; 4])]) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        let mut header = b"Vocaloid Motion Data 0002".to_vec();
+        header.resize(30, 0);
+        bytes.extend(header);
+        bytes.extend([0; 20]);
+        bytes.extend((keys.len() as u32).to_le_bytes());
+        for (frame, translation, angle, curve) in keys {
+            let mut field = vmd_name(name);
+            field.resize(15, 0);
+            bytes.extend(field);
+            bytes.extend(frame.to_le_bytes());
+            for value in translation {
+                bytes.extend(value.to_le_bytes());
+            }
+            for value in Quat::from_rotation_z(*angle).to_array() {
+                bytes.extend(value.to_le_bytes());
+            }
+            let mut interpolation = [0_u8; 64];
+            for value in 0..4 {
+                for point in 0..4 {
+                    interpolation[point * 4 + value] = curve[point];
+                }
+            }
+            bytes.extend(interpolation);
+        }
+        bytes.extend(0_u32.to_le_bytes());
+        bytes
+    }
+
+    const LINEAR: [u8; 4] = [20, 20, 107, 107];
+
+    #[test]
+    fn keyframes_are_interpolated() {
+        let bytes = vmd(
+            "センター",
+            &[
+                (0, [0.0; 3], 0.0, LINEAR),
+                (10, [10.0, 0.0, -4.0], 1.0, LINEAR),
+            ],
+        );
+        let motion = Motion::read(&bytes).unwrap();
+        assert_eq!(motion.last_frame, 10);
+        let name = vmd_name("センター");
+        let at = |frame: f64| motion.bone(&name, frame).unwrap();
+        assert_eq!(at(0.0).translation, Vec3::ZERO);
+        assert!(
+            at(5.0)
+                .translation
+                .abs_diff_eq(Vec3::new(5.0, 0.0, -2.0), 1e-5)
+        );
+        assert!(
+            at(2.5)
+                .rotation
+                .abs_diff_eq(Quat::from_rotation_z(0.25), 1e-5)
+        );
+        // Held before the first key and after the last.
+        assert_eq!(at(-3.0).translation, Vec3::ZERO);
+        assert_eq!(at(99.0).translation, Vec3::new(10.0, 0.0, -4.0));
+        assert!(motion.bone(&vmd_name("頭"), 0.0).is_none());
+    }
+
+    #[test]
+    fn a_curve_eases_the_way_between_keys() {
+        // Slow at first, fast at the end.
+        let bytes = vmd(
+            "頭",
+            &[
+                (0, [0.0; 3], 0.0, LINEAR),
+                (10, [10.0, 0.0, 0.0], 0.0, [127, 0, 127, 0]),
+            ],
+        );
+        let motion = Motion::read(&bytes).unwrap();
+        let x = |frame: f64| motion.bone(&vmd_name("頭"), frame).unwrap().translation.x;
+        assert!(x(5.0) < 2.0, "{}", x(5.0));
+        assert!(x(9.0) > x(5.0) && x(9.0) < 10.0);
+        assert_eq!(x(10.0), 10.0);
+    }
+
+    #[test]
+    fn long_names_match_by_their_first_fifteen_bytes() {
+        // Eight full-width characters are sixteen bytes: the VMD cuts the
+        // last in half.
+        let name = "左足ＩＫ親先先先";
+        assert_eq!(shift_jis(name).len(), 16);
+        let motion = Motion::read(&vmd(name, &[(0, [1.0, 2.0, 3.0], 0.0, LINEAR)])).unwrap();
+        assert!(motion.bone(&vmd_name(name), 0.0).is_some());
+    }
+
+    #[test]
+    fn bad_motions_are_refused() {
+        assert!(Motion::read(b"not a motion").is_err());
+        let mut bytes = vmd("頭", &[(0, [0.0; 3], 0.0, LINEAR)]);
+        // A count the file does not hold.
+        bytes[50..54].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(Motion::read(&bytes).is_err());
+    }
+
+    #[test]
+    fn a_pose_is_read() {
+        let text = "Vocaloid Pose Data file\r\n\r\nmiku.osm;\t\t// 親ファイル名\r\n2;\t\t\t\t// 総ポーズボーン数\r\n\r\nBone0{右腕\r\n  0.000000,0.000000,0.000000;\t\t\t\t// trans x,y,z\r\n  0.000000,0.000000,0.382683,0.923880;\t\t// Quaternion x,y,z,w\r\n}\r\n\r\nBone1{センター\r\n  1.0,-2.5,0.0;\r\n  0,0,0,1;\r\n}\r\n";
+        let poses = read_pose(&shift_jis(text)).unwrap();
+        assert_eq!(poses.len(), 2);
+        assert_eq!(poses["センター"].translation, Vec3::new(1.0, -2.5, 0.0));
+        let arm = poses["右腕"].rotation;
+        assert!(arm.abs_diff_eq(Quat::from_rotation_z(std::f32::consts::FRAC_PI_4), 1e-5));
+        assert!(read_pose(b"something else").is_err());
+    }
+}
