@@ -37,7 +37,7 @@ fn tinted(color: vec3f, factor: vec4f, sum: vec4f, none: vec3f) -> vec3f {
 }
 
 // The canvas height an edge of size 1 is one pixel wide at.
-const EDGE_HEIGHT: f32 = 1080.0;
+const EDGE_HEIGHT: f32 = 540.0;
 
 // The edge: the model's back faces, pushed out along where each vertex's
 // normal points on screen by the edge's size, so that they show around the
