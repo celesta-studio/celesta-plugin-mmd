@@ -1,11 +1,12 @@
 //! Rigid-body physics: Bullet, vendored and compiled with the plugin
 //! (`build.rs`), behind a C API of the plugin's own (`api.h`).
 
-mod ffi {
-    unsafe extern "C" {
-        pub(super) fn cmmd_bullet_version() -> std::ffi::c_int;
-    }
-}
+mod ffi;
+mod world;
+
+pub use world::{
+    BodyDesc, BodyId, BodyState, PhysicsError, STATE_FLOATS, Shape, SpringDesc, Transform, World,
+};
 
 /// The version of the Bullet the plugin was built with: 325 for 3.25.
 pub fn bullet_version() -> i32 {
