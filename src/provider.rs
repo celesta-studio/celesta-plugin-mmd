@@ -549,3 +549,206 @@ impl ContentProvider for MmdProvider {
         Ok(scene::frame(&loaded.scene, time, skins, &weights, &staging).into())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::motion::fixtures::vmd;
+    use celesta_plugin::SceneFrame;
+    use serde_json::json;
+
+    /// A folder of the sample model and motions the tests write, removed
+    /// when it goes.
+    struct Folder(PathBuf);
+
+    impl Folder {
+        fn new(name: &str) -> Self {
+            let path = std::env::temp_dir()
+                .join(format!("celesta-plugin-mmd-{}-{name}", std::process::id()));
+            std::fs::create_dir_all(&path).unwrap();
+            // The hair swings freely from the head, through it.
+            let mut model = pmx::fixtures::sample();
+            model.rigid_bodies[0].mask = 0;
+            model.rigid_bodies[1].mask = 0;
+            model.joints[0].linear_lower = [0.0; 3];
+            model.joints[0].linear_upper = [0.0; 3];
+            model.joints[0].angular_lower = [-1.5; 3];
+            model.joints[0].angular_upper = [1.5; 3];
+            model.joints[0].angular_spring = [0.0; 3];
+            std::fs::write(path.join("model.pmx"), pmx::fixtures::write(&model)).unwrap();
+            // The head nods over a second; the mouth and the eyes move.
+            let nod = vmd(
+                &[("頭", 0, [0.0; 3], 0.0), ("頭", 30, [0.0, 1.0, 0.0], 1.0)],
+                &[("あ", 0, 0.25), ("まばたき", 0, 0.5)],
+            );
+            std::fs::write(path.join("nod.vmd"), nod).unwrap();
+            let lift = vmd(&[("センター", 0, [0.0, 3.0, 0.0], 0.0)], &[]);
+            std::fs::write(path.join("lift.vmd"), lift).unwrap();
+            Self(path)
+        }
+
+        /// The sample model with `motions` (asset name, file).
+        fn assets(&self, motions: &[(&str, &str)]) -> BTreeMap<String, PathBuf> {
+            let mut assets = BTreeMap::from([("model".to_owned(), self.0.join("model.pmx"))]);
+            for (name, file) in motions {
+                assets.insert((*name).to_owned(), self.0.join(file));
+            }
+            assets
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn opened(folder: &Folder, motions: &[(&str, &str)]) -> (MmdProvider, ModelId) {
+        let mut provider = MmdProvider::default();
+        let opened = provider.open(PLUGIN, &folder.assets(motions)).unwrap();
+        (provider, opened.model)
+    }
+
+    fn scene(provider: &mut MmdProvider, model: ModelId, time: f64, data: Value) -> SceneFrame {
+        match provider.frame(model, time, &data, None).unwrap() {
+            ContentFrame::Scene(frame) => frame,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// The weight a frame gives the morph called `name`: the sample's
+    /// vertex morphs move vertices of its first material.
+    fn weight(folder: &Folder, name: &str, data: Value) -> f32 {
+        let (mut provider, model) = opened(folder, &[("motion0", "nod.vmd")]);
+        let frame = scene(&mut provider, model, 0.0, data);
+        let loaded = &provider.models[&model];
+        let morph = loaded
+            .animated
+            .morphs
+            .iter()
+            .position(|(morph, _)| morph.name == name)
+            .unwrap();
+        let (draw, target) = loaded
+            .scene
+            .targets
+            .iter()
+            .enumerate()
+            .find_map(|(draw, targets)| {
+                let target = targets.iter().position(|target| *target == morph)?;
+                Some((draw, target))
+            })
+            .unwrap();
+        frame.draws[draw].morph_weights[target]
+    }
+
+    #[test]
+    fn morphs_win_over_the_mouth_which_wins_over_the_motions() {
+        let folder = Folder::new("precedence");
+        assert_eq!(weight(&folder, "あ", json!({})), 0.25);
+        assert_eq!(
+            weight(&folder, "あ", json!({ "mouth": { "あ": 0.0 } })),
+            0.0
+        );
+        let both = json!({ "mouth": { "あ": 0.0 }, "morphs": { "あ": 0.75 } });
+        assert_eq!(weight(&folder, "あ", both), 0.75);
+    }
+
+    #[test]
+    fn a_blink_shows_where_the_motions_shut_the_eyes_less() {
+        let folder = Folder::new("blink");
+        let blink = |weight: f64| json!({ "blink": { "morph": "まばたき", "weight": weight } });
+        assert_eq!(weight(&folder, "まばたき", blink(1.0)), 1.0);
+        assert_eq!(weight(&folder, "まばたき", blink(0.0)), 0.5);
+        // A morph set by hand wins over both.
+        let mut set = blink(1.0);
+        set["morphs"] = json!({ "まばたき": 0.125 });
+        assert_eq!(weight(&folder, "まばたき", set), 0.125);
+    }
+
+    #[test]
+    fn a_frame_places_the_motions_it_opened_by_their_asset_names() {
+        let folder = Folder::new("clips");
+        let (mut provider, model) =
+            opened(&folder, &[("motion0", "nod.vmd"), ("motion2", "lift.vmd")]);
+        let frame =
+            |provider: &mut MmdProvider, data: Value| provider.frame(model, 0.5, &data, None);
+        assert!(
+            frame(
+                &mut provider,
+                json!({ "motions": [{ "clip": "motion2", "from": 0.25 }] })
+            )
+            .is_ok()
+        );
+        for bad in [
+            json!({ "motions": [{ "clip": "motion1" }] }),
+            json!({ "motions": [{ "clip": "motion0", "fadeIn": -1 }] }),
+            json!({ "motions": "all" }),
+            json!({ "tracks": { "頭": { "spin": 1 } } }),
+        ] {
+            assert!(frame(&mut provider, bad.clone()).is_err(), "{bad}");
+        }
+        // Without `motions`, every motion from the start: the same frame
+        // as placing them so.
+        let all = json!({ "motions": [{ "clip": "motion0" }, { "clip": "motion2" }] });
+        let placed = scene(&mut provider, model, 0.5, all);
+        assert_eq!(scene(&mut provider, model, 0.5, json!({})), placed);
+        // And not the frame of one motion alone.
+        let one = json!({ "motions": [{ "clip": "motion0" }] });
+        assert_ne!(scene(&mut provider, model, 0.5, one), placed);
+    }
+
+    #[test]
+    fn a_frame_is_the_same_whatever_was_played_before_it() {
+        let folder = Folder::new("restart");
+        let motions = [("motion0", "nod.vmd"), ("motion2", "lift.vmd")];
+        let late = json!({ "motions": [{ "clip": "motion0", "from": 0.5, "loop": true }] });
+        let tracked = json!({
+            "motions": [{ "clip": "motion0" }],
+            "tracks": { "頭": { "pitch": { "type": "keyframes", "keyframes": [
+                { "time": { "value": 0, "timescale": 30 }, "value": 0.0 },
+                { "time": { "value": 30, "timescale": 30 }, "value": 60.0 },
+            ] } } },
+        });
+        let fresh = |data: &Value| {
+            let (mut provider, model) = opened(&folder, &motions);
+            scene(&mut provider, model, 1.5, data.clone())
+        };
+        // The physics has run under other motions and tracks, and past
+        // the frame.
+        let (mut provider, model) = opened(&folder, &motions);
+        scene(&mut provider, model, 2.0, json!({}));
+        assert_eq!(scene(&mut provider, model, 1.5, late.clone()), fresh(&late));
+        scene(&mut provider, model, 3.0, late.clone());
+        assert_eq!(
+            scene(&mut provider, model, 1.5, tracked.clone()),
+            fresh(&tracked)
+        );
+        // The hair, a bone the physics carries, is where the physics under
+        // the frame's own motions and tracks has it.
+        let hair = |data: &Value| fresh(data).skins[0][9];
+        let plain = json!({ "motions": [{ "clip": "motion0" }] });
+        assert_ne!(hair(&late), hair(&json!({})));
+        assert_ne!(hair(&tracked), hair(&plain));
+        // And not where its bone rests.
+        let mut still = plain.clone();
+        still["physics"] = json!(false);
+        assert_ne!(hair(&plain), hair(&still));
+    }
+
+    #[test]
+    fn a_cameras_motion_without_a_camera_is_noticed() {
+        let folder = Folder::new("camera");
+        let mut provider = MmdProvider::default();
+        let opened = provider
+            .open(PLUGIN, &folder.assets(&[("camera", "nod.vmd")]))
+            .unwrap();
+        let warned = |notices: &[Notice]| {
+            notices
+                .iter()
+                .any(|notice| notice.message.contains("no camera keyframes"))
+        };
+        assert!(warned(&opened.notices));
+        let plain = provider.open(PLUGIN, &folder.assets(&[])).unwrap();
+        assert!(!warned(&plain.notices));
+    }
+}
