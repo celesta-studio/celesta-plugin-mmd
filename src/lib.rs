@@ -1,4 +1,10 @@
-//! The MMD plugin for Celesta. So far: the physics core the plugin's
-//! spikes run on (see `docs/spikes.md` once they have).
+//! The MMD plugin for Celesta: draws MikuMikuDance models (PMX) as 3D
+//! scenes from a process of its own.
 
 pub mod physics;
+pub mod pmx;
+mod provider;
+pub mod scene;
+pub mod textures;
+
+pub use provider::{MmdProvider, PLUGIN};

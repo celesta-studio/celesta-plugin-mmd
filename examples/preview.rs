@@ -72,7 +72,11 @@ fn heights(carry: Option<bool>, steps: u32) -> Vec<f32> {
         {
             let (state, points) = (world.state(), world.contacts());
             world = worlds::build("rest");
-            let points = if contacts { points } else { Contacts::default() };
+            let points = if contacts {
+                points
+            } else {
+                Contacts::default()
+            };
             world.restore(&state, &points).unwrap();
         }
         heights.push(world.transform(BodyId(1)).position[1]);

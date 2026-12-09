@@ -1,0 +1,11 @@
+{
+  "name": "@celesta-plugin/celesta-studio.mmd",
+  "version": "0.0.1",
+  "private": true,
+  "description": "The MMD plugin's component: <Mmd> for Celesta compositions, drawn by the plugin's own process. A Celesta checkout's scripts/plugins/build.mts bundles the module, with `react` and `@celesta.studio/*` from that checkout.",
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  }
+}
