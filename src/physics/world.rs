@@ -298,7 +298,10 @@ impl World {
     /// velocity from where it was at the step before.
     pub fn set_kinematic_transform(&mut self, body: BodyId, transform: &Transform) {
         assert!(body.0 < self.bodies, "body {} of {}", body.0, self.bodies);
-        assert!(transform.invalid().is_none(), "{transform:?}");
+        // A transform Bullet cannot take leaves the body where it is.
+        if transform.invalid().is_some() {
+            return;
+        }
         let transform = transform.floats();
         // SAFETY: the body exists; seven floats.
         unsafe { ffi::cmmd_world_set_kinematic(self.raw, body.0 as i32, transform.as_ptr()) }

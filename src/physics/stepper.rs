@@ -134,9 +134,13 @@ impl<B: Fn() -> World, D: Fn(&mut World, u32)> Stepper<B, D> {
         if step < self.step || from > self.step {
             self.world = (self.build)();
             if let Some(checkpoint) = self.checkpoints.get(&from) {
-                self.world
+                if self
+                    .world
                     .restore(&checkpoint.bodies, &checkpoint.contacts)
-                    .expect("a checkpoint of this world");
+                    .is_err()
+                {
+                    self.world = (self.build)();
+                }
             }
             self.step = from;
         }
@@ -149,9 +153,12 @@ impl<B: Fn() -> World, D: Fn(&mut World, u32)> Stepper<B, D> {
                 // from here or another starts here.
                 let (bodies, contacts) = (self.world.state(), self.world.contacts());
                 self.world = (self.build)();
-                self.world
-                    .restore(&bodies, &contacts)
-                    .expect("the state just read");
+                // A world whose numbers have left the finite (a model's
+                // physics can blow up) starts again from its first pose
+                // here, in every run alike.
+                if self.world.restore(&bodies, &contacts).is_err() {
+                    self.world = (self.build)();
+                }
                 self.checkpoints.insert(
                     self.step,
                     Checkpoint {

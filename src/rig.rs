@@ -182,17 +182,31 @@ impl Rig {
             .iter()
             .map(|body| BodyState::resting(&self.follow(body, globals)))
             .collect();
-        world
-            .restore(&states, &Contacts::default())
-            .expect("a state of the world's own bodies");
+        // `follow` gives finite states of these bodies, which a world
+        // takes; were it ever to refuse, the bodies stay at rest.
+        let _ = world.restore(&states, &Contacts::default());
         world
     }
 
-    /// Where `body` is when it follows its bone at `globals`.
+    /// Where `body` is when it follows its bone at `globals`: where it
+    /// is at rest, should a motion's numbers leave the bone nowhere.
     fn follow(&self, body: &Body, globals: &[Mat4]) -> Transform {
-        match body.bone {
-            Some(bone) => transform(&(globals[bone] * body.from_bone)),
-            None => body.desc.transform,
+        let followed = body
+            .bone
+            .and_then(|bone| globals.get(bone))
+            .map(|global| *global * body.from_bone)
+            .filter(Mat4::is_finite)
+            .map(|global| transform(&global));
+        match followed {
+            Some(Transform { position, rotation })
+                if position
+                    .iter()
+                    .chain(&rotation)
+                    .all(|value| value.is_finite()) =>
+            {
+                Transform { position, rotation }
+            }
+            _ => body.desc.transform,
         }
     }
 

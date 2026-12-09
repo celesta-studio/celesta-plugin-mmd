@@ -11,9 +11,9 @@ use crate::textures::{self, Pixels};
 use celesta_plugin::scene::ColorOutput;
 use celesta_plugin::{
     AlphaMode, Camera, ColorSpace, CustomMaterial, DirectionalLight, DrawInfo, DrawState,
-    EmptyTexel, Filter, Geometry, Lights, Material, MaterialKind, Notice, NoticeLevel, Projection,
-    Sampler, SceneFrame, SceneModel, SceneShader, SceneTexture, ShaderTexture, Skin, TextureSource,
-    Wrap,
+    EmptyTexel, Filter, Geometry, Lights, Material, MaterialKind, MorphTarget, Notice, NoticeLevel,
+    Projection, Sampler, SceneFrame, SceneModel, SceneShader, SceneTexture, ShaderTexture, Skin,
+    TextureSource, Wrap,
 };
 use glam::{Mat4, Vec3};
 use std::collections::HashMap;
@@ -62,9 +62,111 @@ pub struct Scene {
     pub notices: Vec<Notice>,
     /// The box that holds the model at rest, least corner then greatest.
     pub bounds: ([f32; 3], [f32; 3]),
-    /// Which draws are drawn: those of materials with triangles and an
-    /// alpha above 0.
-    pub visible: Vec<bool>,
+    /// Each material as the model has it, which material morphs change.
+    pub materials: Vec<Shading>,
+    /// For each geometry, the model's morph each of its targets is.
+    pub targets: Vec<Vec<usize>>,
+    /// The model's material morphs: the morph, and what it does.
+    pub material_morphs: Vec<(usize, Vec<pmx::MaterialOffset>)>,
+}
+
+/// What the plugin's material is drawn with: `mmd.wgsl`'s `Params`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shading {
+    pub diffuse: [f32; 4],
+    pub ambient: [f32; 3],
+    pub specular: [f32; 3],
+    pub specular_power: f32,
+    /// 0 none, 1 multiply, 2 add, 3 a sub-texture.
+    sphere_mode: f32,
+    toon: bool,
+    /// Whether the material has triangles to draw.
+    drawn: bool,
+}
+
+impl Shading {
+    /// `mmd.wgsl`'s `Params`, as bytes.
+    fn params(&self) -> Vec<u8> {
+        let [r, g, b, a] = self.diffuse;
+        let [ar, ag, ab] = self.ambient;
+        let [sr, sg, sb] = self.specular;
+        let toon = if self.toon { 1.0 } else { 0.0 };
+        [
+            r,
+            g,
+            b,
+            a,
+            ar,
+            ag,
+            ab,
+            self.sphere_mode,
+            sr,
+            sg,
+            sb,
+            self.specular_power,
+            toon,
+            0.0,
+            0.0,
+            0.0,
+        ]
+        .iter()
+        .flat_map(|value: &f32| value.to_le_bytes())
+        .collect()
+    }
+
+    /// The material with the material morphs `offsets` at `weight` each:
+    /// the multiplied ones first, then the added.
+    fn morphed<'a>(&self, offsets: impl Iterator<Item = (&'a pmx::MaterialOffset, f32)>) -> Self {
+        let mut multiply = ([1.0_f32; 4], [1.0_f32; 3], [1.0_f32; 3], 1.0_f32);
+        let mut add = ([0.0_f32; 4], [0.0_f32; 3], [0.0_f32; 3], 0.0_f32);
+        for (offset, weight) in offsets {
+            if offset.add {
+                for (sum, value) in add.0.iter_mut().zip(offset.diffuse) {
+                    *sum += value * weight;
+                }
+                for (sum, value) in add.1.iter_mut().zip(offset.ambient) {
+                    *sum += value * weight;
+                }
+                for (sum, value) in add.2.iter_mut().zip(offset.specular) {
+                    *sum += value * weight;
+                }
+                add.3 += offset.specular_power * weight;
+            } else {
+                // A factor of 1 at no weight, of the morph's value at all.
+                let factor = |value: f32| 1.0 + (value - 1.0) * weight;
+                for (product, value) in multiply.0.iter_mut().zip(offset.diffuse) {
+                    *product *= factor(value);
+                }
+                for (product, value) in multiply.1.iter_mut().zip(offset.ambient) {
+                    *product *= factor(value);
+                }
+                for (product, value) in multiply.2.iter_mut().zip(offset.specular) {
+                    *product *= factor(value);
+                }
+                multiply.3 *= factor(offset.specular_power);
+            }
+        }
+        let finite = |value: f32, kept: f32| if value.is_finite() { value } else { kept };
+        Self {
+            diffuse: std::array::from_fn(|i| {
+                finite(self.diffuse[i] * multiply.0[i] + add.0[i], self.diffuse[i])
+            }),
+            ambient: std::array::from_fn(|i| {
+                finite(self.ambient[i] * multiply.1[i] + add.1[i], self.ambient[i])
+            }),
+            specular: std::array::from_fn(|i| {
+                finite(
+                    self.specular[i] * multiply.2[i] + add.2[i],
+                    self.specular[i],
+                )
+            }),
+            specular_power: finite(
+                self.specular_power * multiply.3 + add.3,
+                self.specular_power,
+            ),
+            ..*self
+        }
+    }
 }
 
 fn warning(message: String) -> Notice {
@@ -153,10 +255,12 @@ pub fn build(model: &pmx::Model, folder: &Path) -> Scene {
         })
     };
 
-    let mut geometries = Vec::new();
+    let mut geometries: Vec<Geometry> = Vec::new();
     let mut materials = Vec::new();
     let mut draws = Vec::new();
-    let mut visible = Vec::new();
+    let mut shadings = Vec::new();
+    // For each geometry, which of its vertices each of the model's is.
+    let mut remaps: Vec<HashMap<u32, u32>> = Vec::new();
     let mut least = [f32::INFINITY; 3];
     let mut greatest = [f32::NEG_INFINITY; 3];
     let mut first = 0_usize;
@@ -214,27 +318,15 @@ pub fn build(model: &pmx::Model, folder: &Path) -> Scene {
             (SphereMode::Add, _) => 2.0,
             (SphereMode::SubTexture, _) => 3.0,
         };
-        let [r, g, b, a] = material.diffuse;
-        let [ar, ag, ab] = material.ambient;
-        let [sr, sg, sb] = material.specular;
-        let params: [f32; 16] = [
-            r,
-            g,
-            b,
-            a,
-            ar,
-            ag,
-            ab,
-            mode,
-            sr,
-            sg,
-            sb,
-            material.specular_power,
-            if toon.is_some() { 1.0 } else { 0.0 },
-            0.0,
-            0.0,
-            0.0,
-        ];
+        let shading = Shading {
+            diffuse: material.diffuse,
+            ambient: material.ambient,
+            specular: material.specular,
+            specular_power: material.specular_power,
+            sphere_mode: mode,
+            toon: toon.is_some(),
+            drawn: count > 0,
+        };
         materials.push(Material {
             // Every MMD material blends and writes depth, and is drawn in
             // the file's order (`frame` gives every draw one sort point).
@@ -247,22 +339,92 @@ pub fn build(model: &pmx::Model, folder: &Path) -> Scene {
             receive_shadow: false,
             kind: MaterialKind::Custom(CustomMaterial {
                 shader: 0,
-                params: params
-                    .iter()
-                    .flat_map(|value| value.to_le_bytes())
-                    .collect(),
+                params: shading.params(),
                 textures: vec![base, sphere, toon],
                 outline: None,
                 requires_tangents: false,
             }),
         });
-        visible.push(count > 0 && a > 0.0);
+        shadings.push(shading);
         draws.push(DrawInfo {
             geometry: geometries.len(),
             material: materials.len() - 1,
             skin: Some(0),
         });
         geometries.push(geometry);
+        remaps.push(remap);
+    }
+
+    // Morphs that move vertices or texture coordinates become morph
+    // targets of each geometry they touch; a geometry keeps only those.
+    let mut targets: Vec<Vec<usize>> = vec![Vec::new(); geometries.len()];
+    let mut material_morphs = Vec::new();
+    for (index, morph) in model.morphs.iter().enumerate() {
+        match &morph.offsets {
+            pmx::MorphOffsets::Vertex(offsets) => {
+                for (geometry, remap) in geometries.iter_mut().zip(&remaps) {
+                    let mut positions: Option<Vec<[f32; 3]>> = None;
+                    for (vertex, offset) in offsets {
+                        if let Some(&local) = remap.get(vertex) {
+                            let positions = positions
+                                .get_or_insert_with(|| vec![[0.0; 3]; geometry.positions.len()]);
+                            let moved = point(*offset);
+                            for axis in 0..3 {
+                                positions[local as usize][axis] += moved[axis];
+                            }
+                        }
+                    }
+                    if let Some(positions) = positions {
+                        geometry.targets.push(MorphTarget {
+                            positions,
+                            ..MorphTarget::default()
+                        });
+                    }
+                }
+            }
+            // The UV, or additional UV 1, which is attribute stream 0;
+            // the other additional UVs are not drawn with.
+            pmx::MorphOffsets::Uv { channel, offsets } if *channel <= 1 => {
+                for (geometry, remap) in geometries.iter_mut().zip(&remaps) {
+                    let count = geometry.positions.len();
+                    let mut uvs: Option<Vec<[f32; 2]>> = None;
+                    let mut stream: Option<Vec<[f32; 4]>> = None;
+                    for (vertex, offset) in offsets {
+                        let Some(&local) = remap.get(vertex) else {
+                            continue;
+                        };
+                        if *channel == 0 {
+                            let uvs = uvs.get_or_insert_with(|| vec![[0.0; 2]; count]);
+                            uvs[local as usize][0] += offset[0];
+                            uvs[local as usize][1] += offset[1];
+                        } else {
+                            let stream = stream.get_or_insert_with(|| vec![[0.0; 4]; count]);
+                            for (sum, value) in stream[local as usize].iter_mut().zip(offset) {
+                                *sum += value;
+                            }
+                        }
+                    }
+                    if uvs.is_some() || stream.is_some() {
+                        geometry.targets.push(MorphTarget {
+                            positions: vec![[0.0; 3]; count],
+                            uvs: uvs.unwrap_or_default(),
+                            attributes: stream.into_iter().collect(),
+                            ..MorphTarget::default()
+                        });
+                    }
+                }
+            }
+            pmx::MorphOffsets::Material(offsets) => {
+                material_morphs.push((index, offsets.clone()));
+            }
+            _ => {}
+        }
+        // Whichever geometries just gained a target gained this morph's.
+        for (geometry, targets) in geometries.iter().zip(&mut targets) {
+            if geometry.targets.len() > targets.len() {
+                targets.push(index);
+            }
+        }
     }
     if !least.iter().chain(&greatest).all(|value| value.is_finite()) {
         (least, greatest) = ([-1.0, 0.0, -1.0], [1.0, 1.6, 1.0]);
@@ -294,7 +456,9 @@ pub fn build(model: &pmx::Model, folder: &Path) -> Scene {
         model: scene,
         notices,
         bounds: (least, greatest),
-        visible,
+        materials: shadings,
+        targets,
+        material_morphs,
     }
 }
 
@@ -312,9 +476,11 @@ pub fn skin(matrix: Mat4) -> [f32; 16] {
 }
 
 /// The model with each bone's skinning matrix `skins` (in Celesta's space,
-/// one per bone), seen whole from the front under MikuMikuDance's own
-/// light. The camera is fitted to the model at rest.
-pub fn frame(scene: &Scene, time: f64, skins: Vec<[f32; 16]>) -> SceneFrame {
+/// one per bone) and each of its morphs at `weights`, seen whole from the
+/// front under MikuMikuDance's own light. The camera is fitted to the
+/// model at rest.
+pub fn frame(scene: &Scene, time: f64, skins: Vec<[f32; 16]>, weights: &[f32]) -> SceneFrame {
+    let weight = |morph: usize| weights.get(morph).copied().unwrap_or(0.0);
     let (least, greatest) = scene.bounds;
     let centre: [f32; 3] = std::array::from_fn(|axis| (least[axis] + greatest[axis]) / 2.0);
     let height = (greatest[1] - least[1]).max(0.1);
@@ -355,19 +521,36 @@ pub fn frame(scene: &Scene, time: f64, skins: Vec<[f32; 16]>) -> SceneFrame {
         bounds: None,
         time,
         draws: scene
-            .visible
+            .materials
             .iter()
             .enumerate()
-            .map(|(index, visible)| DrawState {
-                index,
-                visible: *visible,
-                world: IDENTITY,
-                morph_weights: Vec::new(),
-                // One point for every draw: blended draws that tie on
-                // depth go in the file's order.
-                center: Some(centre),
-                overrides: Default::default(),
-                params: None,
+            .map(|(index, shading)| {
+                // The material morphs that name this material, or all.
+                let morphs = scene.material_morphs.iter().flat_map(|(morph, offsets)| {
+                    let weight = weight(*morph);
+                    offsets
+                        .iter()
+                        .filter(move |offset| {
+                            weight != 0.0
+                                && (offset.material < 0 || offset.material as usize == index)
+                        })
+                        .map(move |offset| (offset, weight))
+                });
+                let morphed = shading.morphed(morphs);
+                DrawState {
+                    index,
+                    visible: morphed.drawn && morphed.diffuse[3] > 0.0,
+                    world: IDENTITY,
+                    morph_weights: scene.targets[index]
+                        .iter()
+                        .map(|morph| weight(*morph))
+                        .collect(),
+                    // One point for every draw: blended draws that tie on
+                    // depth go in the file's order.
+                    center: Some(centre),
+                    overrides: Default::default(),
+                    params: (morphed != *shading).then(|| morphed.params()),
+                }
             })
             .collect(),
         skins: vec![skins],

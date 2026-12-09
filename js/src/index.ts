@@ -25,13 +25,16 @@ export interface MmdProps extends CommonProps {
   motion?: AssetInput;
   /** Bones set by hand, by their names in the model, over the pose and the motion. */
   bones?: Record<string, MmdBone>;
+  /** Morphs set by hand, by their names in the model, from 0 to 1, over the motion's. */
+  morphs?: Record<string, number>;
   /** `false` leaves hair and skirts where their bones are, unsimulated. On by default. */
   physics?: boolean;
 }
 
-export function Mmd({ src, pose, motion, bones, physics, ...common }: MmdProps): React.ReactElement {
+export function Mmd({ src, pose, motion, bones, morphs, physics, ...common }: MmdProps): React.ReactElement {
   const data = {
     ...(bones !== undefined ? { bones: bones as never } : {}),
+    ...(morphs !== undefined ? { morphs } : {}),
     ...(physics === false ? { physics: false } : {}),
   };
   return React.createElement(PluginLayer, {

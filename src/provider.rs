@@ -47,13 +47,17 @@ struct Animated {
     pose: Vec<Option<BonePose>>,
     motion: Option<Motion>,
     rig: Rig,
+    /// The model's morphs, with their names as a VMD writes them.
+    morphs: Vec<(pmx::Morph, Vec<u8>)>,
 }
 
 impl Animated {
-    /// What the pose and the motion give each bone `seconds` in.
+    /// What the pose and the motion give each bone `seconds` in, with the
+    /// motion's bone morphs.
     fn poses(&self, seconds: f64) -> Vec<BonePose> {
         let at = seconds.max(0.0) * FRAMES_PER_SECOND;
-        self.names
+        let mut poses: Vec<BonePose> = self
+            .names
             .iter()
             .zip(&self.pose)
             .map(|((_, vmd), pose)| {
@@ -63,7 +67,71 @@ impl Animated {
                     .or(*pose)
                     .unwrap_or_default()
             })
-            .collect()
+            .collect();
+        self.bone_morphs(&mut poses, &self.weights(seconds, None));
+        poses
+    }
+
+    /// Each morph's weight `seconds` in: what the motion keys, then what
+    /// `set` (by morph name) gives, and a group morph's share added to
+    /// each morph it groups.
+    fn weights(&self, seconds: f64, set: Option<&serde_json::Map<String, Value>>) -> Vec<f32> {
+        let at = seconds.max(0.0) * FRAMES_PER_SECOND;
+        let mut weights: Vec<f32> = self
+            .morphs
+            .iter()
+            .map(|(morph, vmd)| {
+                let keyed = self
+                    .motion
+                    .as_ref()
+                    .and_then(|motion| motion.morph(vmd, at));
+                let given = set
+                    .and_then(|set| set.get(&morph.name))
+                    .and_then(Value::as_f64)
+                    .map(|weight| weight as f32)
+                    .filter(|weight| weight.is_finite());
+                given.or(keyed).unwrap_or(0.0)
+            })
+            .collect();
+        for (index, (morph, _)) in self.morphs.iter().enumerate() {
+            if let pmx::MorphOffsets::Group(grouped) = &morph.offsets {
+                let own = weights[index];
+                for (other, share) in grouped {
+                    let grouped = usize::try_from(*other).ok().filter(|other| *other != index);
+                    if let Some(weight) = grouped.and_then(|other| weights.get_mut(other)) {
+                        *weight += own * share;
+                    }
+                }
+            }
+        }
+        weights
+    }
+
+    /// Adds what the bone morphs at `weights` give to `poses`.
+    fn bone_morphs(&self, poses: &mut [BonePose], weights: &[f32]) {
+        for ((morph, _), weight) in self.morphs.iter().zip(weights) {
+            let pmx::MorphOffsets::Bone(offsets) = &morph.offsets else {
+                continue;
+            };
+            if *weight == 0.0 {
+                continue;
+            }
+            for offset in offsets {
+                let Some(pose) = usize::try_from(offset.bone)
+                    .ok()
+                    .and_then(|bone| poses.get_mut(bone))
+                else {
+                    continue;
+                };
+                let turn = Quat::from_array(offset.rotation);
+                if !(turn.is_finite() && turn.length_squared() > 0.0) {
+                    continue;
+                }
+                pose.translation += Vec3::from(offset.translation) * *weight;
+                pose.rotation =
+                    (pose.rotation * Quat::IDENTITY.slerp(turn.normalize(), *weight)).normalize();
+            }
+        }
     }
 
     /// The time the world is at after `steps` steps: the first `PREROLL`
@@ -171,6 +239,11 @@ impl ContentProvider for MmdProvider {
             pose,
             motion,
             rig,
+            morphs: model
+                .morphs
+                .iter()
+                .map(|morph| (morph.clone(), motion::vmd_name(&morph.name)))
+                .collect(),
         });
         let physics = (!animated.rig.is_empty()).then(|| {
             // The world starts with every body where the first pose has
@@ -230,8 +303,20 @@ impl ContentProvider for MmdProvider {
         let time = time.max(0.0);
         let animated = Arc::clone(&loaded.animated);
         // The pose, then what the motion has keyframes for, then what the
-        // composition sets by hand.
+        // composition sets by hand. Morphs the composition sets are known
+        // for this frame only: the physics steps do not see their bones.
+        let set = data.get("morphs").and_then(Value::as_object);
+        let weights = animated.weights(time, set);
         let mut poses = animated.poses(time);
+        if set.is_some() {
+            let keyed = animated.weights(time, None);
+            let extra: Vec<f32> = weights
+                .iter()
+                .zip(&keyed)
+                .map(|(all, keyed)| all - keyed)
+                .collect();
+            animated.bone_morphs(&mut poses, &extra);
+        }
         if let Some(bones) = data.get("bones").and_then(Value::as_object) {
             for (name, set) in bones {
                 let Some(bone) = animated.names.iter().position(|(bone, _)| bone == name) else {
@@ -277,6 +362,6 @@ impl ContentProvider for MmdProvider {
             .enumerate()
             .map(|(bone, global)| scene::skin(animated.skeleton.skinning(bone, global)))
             .collect();
-        Ok(scene::frame(&loaded.scene, time, skins).into())
+        Ok(scene::frame(&loaded.scene, time, skins, &weights).into())
     }
 }
