@@ -1,0 +1,20 @@
+# The MMD content plugin builds on its own, outside Celesta's workspace.
+[package]
+name = "celesta-plugin-mmd"
+description = "A Celesta content plugin that draws MikuMikuDance models (PMX, PMD) driven by VMD and VPD data."
+version = "0.0.1"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/celesta-studio/celesta-plugin-mmd"
+rust-version = "1.89"
+publish = false
+
+# Not a member of any other workspace, wherever the folder sits.
+[workspace]
+
+[lib]
+name = "celesta_plugin_mmd"
+path = "src/lib.rs"
+
+[build-dependencies]
+cc = "1"
