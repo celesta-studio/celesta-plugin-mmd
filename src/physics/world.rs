@@ -127,8 +127,8 @@ impl BodyState {
     /// are compared by.
     pub fn bytes(&self) -> [u8; STATE_FLOATS * 4] {
         let mut bytes = [0; STATE_FLOATS * 4];
-        for (chunk, value) in bytes.chunks_exact_mut(4).zip(&self.0) {
-            chunk.copy_from_slice(&value.to_ne_bytes());
+        for (chunk, value) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(&self.0) {
+            *chunk = value.to_ne_bytes();
         }
         bytes
     }
@@ -502,7 +502,7 @@ mod tests {
         };
         let resting = rest(0xffff);
         assert!((resting - 1.0).abs() < 0.2, "rests at {resting}");
-        assert!(rest(0xffff & !2) < -50.0);
+        assert!(rest(!2) < -50.0);
     }
 
     #[test]
