@@ -134,6 +134,12 @@ impl BodyState {
     }
 }
 
+/// A world's contact points, with the impulses the solver last applied at
+/// each, which the next step starts from: Bullet's own records, as bytes
+/// only a world built by the same program reads.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Contacts(pub Vec<u8>);
+
 /// Why a body or joint was not added.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PhysicsError(pub String);
@@ -318,16 +324,49 @@ impl World {
             .collect()
     }
 
-    /// Sets every body's state, to continue a world of the same bodies
-    /// from where `state` was read. What the world remembers between steps
-    /// beside it (contacts, pairs) is not set: a world just built has none.
-    pub fn restore(&mut self, state: &[BodyState]) {
-        assert_eq!(state.len(), self.bodies as usize, "a state of other bodies");
+    /// Every contact point, ordered by its two bodies.
+    pub fn contacts(&self) -> Contacts {
+        // SAFETY: nothing is written with no capacity.
+        let bytes = unsafe { ffi::cmmd_world_contacts(self.raw, std::ptr::null_mut(), 0) };
+        let mut contacts = vec![0; bytes as usize];
+        // SAFETY: there is room for `bytes`; the world has not changed in
+        // between.
+        unsafe { ffi::cmmd_world_contacts(self.raw, contacts.as_mut_ptr(), bytes) };
+        Contacts(contacts)
+    }
+
+    /// Sets every body's state and the contact points between them, to
+    /// continue a world of the same bodies from where `state` and
+    /// `contacts` were read. For a world just built: what Bullet keeps
+    /// beside these (its pairs and their order) is as a new world's.
+    pub fn restore(
+        &mut self,
+        state: &[BodyState],
+        contacts: &Contacts,
+    ) -> Result<(), PhysicsError> {
+        if state.len() != self.bodies as usize {
+            return refuse(format!(
+                "a state of {} bodies for a world of {}",
+                state.len(),
+                self.bodies
+            ));
+        }
+        if let Some(body) = state.iter().position(|state| !finite(&state.0)) {
+            return refuse(format!("body {body}'s state is not finite"));
+        }
         for (body, state) in state.iter().enumerate() {
-            assert!(finite(&state.0), "body {body}'s state is not finite");
             // SAFETY: the body exists; the array is `CMMD_STATE_FLOATS` long.
             unsafe { ffi::cmmd_world_set_state(self.raw, body as i32, state.0.as_ptr()) }
         }
+        // SAFETY: the call reads `contacts.0.len()` bytes, and checks the
+        // bodies they name.
+        let set = unsafe {
+            ffi::cmmd_world_set_contacts(self.raw, contacts.0.as_ptr(), contacts.0.len() as i32)
+        };
+        if set == 0 {
+            return refuse("contacts of another world");
+        }
+        Ok(())
     }
 }
 
@@ -530,7 +569,7 @@ mod tests {
             first.step(1.0 / 60.0);
         }
         let mut second = build();
-        second.restore(&first.state());
+        second.restore(&first.state(), &first.contacts()).unwrap();
         assert_eq!(second.state(), first.state());
     }
 }

@@ -9,7 +9,7 @@
 //! that never stops and a run resumed from a checkpoint are then the
 //! same computation.
 
-use super::world::{BodyState, STATE_FLOATS, World};
+use super::world::{BodyState, Contacts, STATE_FLOATS, World};
 use std::collections::BTreeMap;
 
 /// How many steps lie between two rebuilds of the world, and so between
@@ -22,32 +22,38 @@ pub const CHECKPOINT_STEPS: u32 = 30;
 pub struct Checkpoint {
     pub step: u32,
     pub bodies: Vec<BodyState>,
+    /// The contact points then.
+    pub contacts: Contacts,
 }
 
 impl Checkpoint {
-    /// The step and the body count as little-endian `u32`s, then every
-    /// body's floats, little-endian.
+    /// The step, the body count, and the contacts' length as
+    /// little-endian `u32`s, then every body's floats, little-endian, and
+    /// the contacts' bytes.
     pub fn to_bytes(&self) -> Vec<u8> {
-        let mut bytes = Vec::with_capacity(8 + self.bodies.len() * STATE_FLOATS * 4);
+        let floats = self.bodies.len() * STATE_FLOATS;
+        let mut bytes = Vec::with_capacity(12 + floats * 4 + self.contacts.0.len());
         bytes.extend_from_slice(&self.step.to_le_bytes());
         bytes.extend_from_slice(&(self.bodies.len() as u32).to_le_bytes());
-        for body in &self.bodies {
-            for value in body.0 {
-                bytes.extend_from_slice(&value.to_le_bytes());
-            }
+        bytes.extend_from_slice(&(self.contacts.0.len() as u32).to_le_bytes());
+        for value in self.bodies.iter().flat_map(|body| body.0) {
+            bytes.extend_from_slice(&value.to_le_bytes());
         }
+        bytes.extend_from_slice(&self.contacts.0);
         bytes
     }
 
     /// `None` for bytes `to_bytes` did not write.
     pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
-        let (head, floats) = bytes.split_at_checked(8)?;
-        let step = u32::from_le_bytes(head[..4].try_into().ok()?);
-        let count = u32::from_le_bytes(head[4..].try_into().ok()?) as usize;
-        if floats.len() != count.checked_mul(STATE_FLOATS * 4)? {
+        let (head, rest) = bytes.split_at_checked(12)?;
+        let number = |at: usize| Some(u32::from_le_bytes(head[at..at + 4].try_into().ok()?));
+        let (step, bodies, contacts) = (number(0)?, number(4)? as usize, number(8)? as usize);
+        let body_bytes = bodies.checked_mul(STATE_FLOATS * 4)?;
+        if rest.len() != body_bytes.checked_add(contacts)? {
             return None;
         }
-        let bodies = floats
+        let (bodies, contacts) = rest.split_at(body_bytes);
+        let bodies = bodies
             .as_chunks::<{ STATE_FLOATS * 4 }>()
             .0
             .iter()
@@ -59,7 +65,11 @@ impl Checkpoint {
                 BodyState(state)
             })
             .collect();
-        Some(Self { step, bodies })
+        Some(Self {
+            step,
+            bodies,
+            contacts: Contacts(contacts.to_vec()),
+        })
     }
 }
 
@@ -124,7 +134,9 @@ impl<B: Fn() -> World, D: Fn(&mut World, u32)> Stepper<B, D> {
         if step < self.step || from > self.step {
             self.world = (self.build)();
             if let Some(checkpoint) = self.checkpoints.get(&from) {
-                self.world.restore(&checkpoint.bodies);
+                self.world
+                    .restore(&checkpoint.bodies, &checkpoint.contacts)
+                    .expect("a checkpoint of this world");
             }
             self.step = from;
         }
@@ -135,14 +147,17 @@ impl<B: Fn() -> World, D: Fn(&mut World, u32)> Stepper<B, D> {
             if self.step.is_multiple_of(CHECKPOINT_STEPS) {
                 // The boundary: the same rebuild whether the run goes on
                 // from here or another starts here.
-                let bodies = self.world.state();
+                let (bodies, contacts) = (self.world.state(), self.world.contacts());
                 self.world = (self.build)();
-                self.world.restore(&bodies);
+                self.world
+                    .restore(&bodies, &contacts)
+                    .expect("the state just read");
                 self.checkpoints.insert(
                     self.step,
                     Checkpoint {
                         step: self.step,
                         bodies,
+                        contacts,
                     },
                 );
             }
@@ -165,6 +180,7 @@ mod tests {
         let checkpoint = Checkpoint {
             step: 90,
             bodies: vec![BodyState(state), BodyState([1.5; STATE_FLOATS])],
+            contacts: Contacts(vec![7, 0, 255, 3]),
         };
         let bytes = checkpoint.to_bytes();
         assert_eq!(Checkpoint::from_bytes(&bytes), Some(checkpoint));
@@ -172,7 +188,7 @@ mod tests {
         assert_eq!(Checkpoint::from_bytes(&[0; 7]), None);
         // A count the bytes do not hold.
         let mut lying = bytes.clone();
-        lying[4] = 9;
+        lying[8] = 9;
         assert_eq!(Checkpoint::from_bytes(&lying), None);
     }
 }

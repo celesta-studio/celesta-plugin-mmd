@@ -48,6 +48,22 @@ void cmmd_world_step(cmmd_world* world, float seconds);
 void cmmd_world_get_state(const cmmd_world* world, int body, float state[CMMD_STATE_FLOATS]);
 void cmmd_world_set_state(cmmd_world* world, int body, const float state[CMMD_STATE_FLOATS]);
 
+// The world's contact points, as bytes for `cmmd_world_set_contacts` of
+// a world built by the same program: each is the indices of its two
+// bodies (two `int`s) and Bullet's own record of the point (where it is
+// on both bodies, its normal and depth, how long it has lasted, and the
+// impulses the solver last applied there, which the next step starts
+// from). Ordered by the two bodies, then as their manifold holds them.
+// Returns how many bytes there are, and writes them when `capacity` holds
+// them all.
+int cmmd_world_contacts(const cmmd_world* world, unsigned char* contacts, int capacity);
+
+// For a world just built with its bodies' states set: finds which bodies
+// are near each other, and gives each such pair the contact points
+// `contacts` has for it in place of the ones just found. Returns 0 for
+// bytes `cmmd_world_contacts` did not write for a world of these bodies.
+int cmmd_world_set_contacts(cmmd_world* world, const unsigned char* contacts, int bytes);
+
 #ifdef __cplusplus
 }
 #endif

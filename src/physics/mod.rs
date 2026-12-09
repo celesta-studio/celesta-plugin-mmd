@@ -8,7 +8,8 @@ pub mod worlds;
 
 pub use stepper::{CHECKPOINT_STEPS, Checkpoint, Stepper};
 pub use world::{
-    BodyDesc, BodyId, BodyState, PhysicsError, STATE_FLOATS, Shape, SpringDesc, Transform, World,
+    BodyDesc, BodyId, BodyState, Contacts, PhysicsError, STATE_FLOATS, Shape, SpringDesc,
+    Transform, World,
 };
 
 /// The version of the Bullet the plugin was built with: 325 for 3.25.

@@ -1,5 +1,8 @@
 #include "api.h"
 
+#include <string.h>
+
+#include <algorithm>
 #include <vector>
 
 #include "BulletCollision/BroadphaseCollision/btDbvtBroadphase.h"
@@ -120,6 +123,7 @@ void cmmd_world_add_body(cmmd_world* self, int shape, const float size[3], float
         body->setCollisionFlags(body->getCollisionFlags() | btCollisionObject::CF_KINEMATIC_OBJECT);
     }
     body->setActivationState(DISABLE_DEACTIVATION);
+    body->setUserIndex(static_cast<int>(self->bodies.size()));
     self->world->addRigidBody(body, group, mask);
     self->bodies.push_back(body);
 }
@@ -177,4 +181,99 @@ void cmmd_world_set_state(cmmd_world* self, int index, const float state[CMMD_ST
     body->setInterpolationLinearVelocity(btVector3(state[20], state[21], state[22]));
     body->setInterpolationAngularVelocity(btVector3(state[23], state[24], state[25]));
     body->clearForces();
+}
+
+namespace {
+
+// One contact point as `cmmd_world_contacts` writes it.
+struct Contact {
+    int a;
+    int b;
+    btManifoldPoint point;
+};
+
+// By the two bodies: `std::stable_sort` keeps a manifold's points in
+// their order.
+bool contact_before(const Contact& x, const Contact& y) {
+    if (x.a != y.a) {
+        return x.a < y.a;
+    }
+    return x.b < y.b;
+}
+
+const int CONTACT_BYTES = 2 * sizeof(int) + sizeof(btManifoldPoint);
+
+}  // namespace
+
+int cmmd_world_contacts(const cmmd_world* self, unsigned char* contacts, int capacity) {
+    std::vector<Contact> found;
+    const int manifolds = self->dispatcher->getNumManifolds();
+    for (int i = 0; i < manifolds; i++) {
+        const btPersistentManifold* manifold = self->dispatcher->getManifoldByIndexInternal(i);
+        for (int p = 0; p < manifold->getNumContacts(); p++) {
+            Contact contact;
+            contact.a = manifold->getBody0()->getUserIndex();
+            contact.b = manifold->getBody1()->getUserIndex();
+            contact.point = manifold->getContactPoint(p);
+            // Nothing of this process's memory goes into the bytes.
+            contact.point.m_userPersistentData = 0;
+            found.push_back(contact);
+        }
+    }
+    std::stable_sort(found.begin(), found.end(), contact_before);
+    const int bytes = static_cast<int>(found.size()) * CONTACT_BYTES;
+    if (bytes <= capacity) {
+        for (size_t i = 0; i < found.size(); i++) {
+            unsigned char* at = contacts + i * CONTACT_BYTES;
+            memcpy(at, &found[i].a, sizeof(int));
+            memcpy(at + sizeof(int), &found[i].b, sizeof(int));
+            memcpy(at + 2 * sizeof(int), &found[i].point, sizeof(btManifoldPoint));
+        }
+    }
+    return bytes;
+}
+
+int cmmd_world_set_contacts(cmmd_world* self, const unsigned char* contacts, int bytes) {
+    if (bytes < 0 || bytes % CONTACT_BYTES != 0) {
+        return 0;
+    }
+    const int count = bytes / CONTACT_BYTES;
+    const int bodies = static_cast<int>(self->bodies.size());
+    std::vector<Contact> saved(count);
+    for (int i = 0; i < count; i++) {
+        const unsigned char* at = contacts + i * CONTACT_BYTES;
+        memcpy(&saved[i].a, at, sizeof(int));
+        memcpy(&saved[i].b, at + sizeof(int), sizeof(int));
+        memcpy(&saved[i].point, at + 2 * sizeof(int), sizeof(btManifoldPoint));
+        saved[i].point.m_userPersistentData = 0;
+        if (saved[i].a < 0 || saved[i].a >= bodies || saved[i].b < 0 || saved[i].b >= bodies) {
+            return 0;
+        }
+    }
+    // The pairs whose bounds overlap where the bodies are now get their
+    // manifolds, with the points one pass finds.
+    self->world->performDiscreteCollisionDetection();
+    const int manifolds = self->dispatcher->getNumManifolds();
+    for (int i = 0; i < manifolds; i++) {
+        btPersistentManifold* manifold = self->dispatcher->getManifoldByIndexInternal(i);
+        const int a = manifold->getBody0()->getUserIndex();
+        const int b = manifold->getBody1()->getUserIndex();
+        bool cleared = false;
+        for (int c = 0; c < count; c++) {
+            if (saved[c].a != a || saved[c].b != b) {
+                continue;
+            }
+            // The points the pair had, in place of this pass's: more of
+            // them, found over many steps, and the impulses that held
+            // the bodies.
+            if (!cleared) {
+                manifold->clearManifold();
+                cleared = true;
+            }
+            if (manifold->getNumContacts() < MANIFOLD_CACHE_SIZE) {
+                manifold->addManifoldPoint(saved[c].point);
+            }
+        }
+    }
+    return 1;
 }

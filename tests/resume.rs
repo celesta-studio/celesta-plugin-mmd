@@ -148,21 +148,22 @@ fn largest_move(name: &'static str, from: u32, to: u32) -> (f32, Vec<BodyState>)
 }
 
 #[test]
-fn bodies_at_rest_stay_nearly_at_rest_across_boundaries() {
-    // A box and a capsule lying on the floor. The rebuild forgets their
-    // contacts and the impulses that held them, so they sink a little in
-    // the step after a boundary and are pushed back: `docs/spikes.md` has
-    // the numbers. This bounds it: a twentieth of a unit is 4 mm.
+fn bodies_at_rest_stay_at_rest_across_boundaries() {
+    // A box and a capsule lying on the floor. A rebuild that kept only
+    // the bodies' states would forget the points they rest on, and they
+    // would sink in the step after every boundary (0.014 of a unit, when
+    // it was tried: `docs/spikes.md`). The checkpoint carries the contact
+    // points, so they do not move at all.
     let (largest, bodies) = largest_move("rest", 600, 1_800);
-    assert!(largest < 0.05, "a resting body moved {largest} in one step");
+    assert!(largest < 1e-4, "a resting body moved {largest} in one step");
     // They are still lying on the floor, whose top is at 0.5.
     let (cube, capsule) = (
         bodies[1].transform().position,
         bodies[2].transform().position,
     );
-    assert!((cube[1] - 1.0).abs() < 0.05, "the box is at {cube:?}");
+    assert!((cube[1] - 1.0).abs() < 0.01, "the box is at {cube:?}");
     assert!(
-        (capsule[1] - 0.8).abs() < 0.05,
+        (capsule[1] - 0.8).abs() < 0.01,
         "the capsule is at {capsule:?}"
     );
 }

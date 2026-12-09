@@ -44,4 +44,14 @@ unsafe extern "C" {
     pub(super) fn cmmd_world_step(world: *mut CmmdWorld, seconds: f32);
     pub(super) fn cmmd_world_get_state(world: *const CmmdWorld, body: c_int, state: *mut f32);
     pub(super) fn cmmd_world_set_state(world: *mut CmmdWorld, body: c_int, state: *const f32);
+    pub(super) fn cmmd_world_contacts(
+        world: *const CmmdWorld,
+        contacts: *mut u8,
+        capacity: c_int,
+    ) -> c_int;
+    pub(super) fn cmmd_world_set_contacts(
+        world: *mut CmmdWorld,
+        contacts: *const u8,
+        bytes: c_int,
+    ) -> c_int;
 }
