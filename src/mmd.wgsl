@@ -83,8 +83,9 @@ fn material_fragment(fragment: Fragment) -> vec4f {
     let mode = params.ambient.w;
     let sphere_uv = select(seen * vec2f(0.5, -0.5) + 0.5, fragment.attributes[0].xy, mode == 3.0);
     // A sphere map that is added does nothing at black, else at white.
+    let painted_sphere = textureSample(texture_1, sampler_1, sphere_uv);
     let sphere = tinted(
-        textureSample(texture_1, sampler_1, sphere_uv).rgb,
+        painted_sphere.rgb,
         params.sphere_factor,
         params.sphere_sum,
         select(white, vec3f(0.0), mode == 2.0),
@@ -114,8 +115,10 @@ fn material_fragment(fragment: Fragment) -> vec4f {
     lit = select(lit, lit + sphere, mode == 2.0);
 
     let half_way = safe_normalize(to_light + fragment.view);
-    let shine = pow(max(dot(normal, half_way), 0.0), max(params.specular.w, 1e-3));
-    let specular = select(vec3f(0.0), shine * params.specular.rgb * light, params.specular.w > 0.0);
+    // `full.fx` has no test of the power: at 0 the whole specular colour
+    // is added everywhere, as `pow(x, 0)` is 1.
+    let shine = pow(max(dot(normal, half_way), 0.0), max(params.specular.w, 0.0));
+    let specular = shine * params.specular.rgb * light;
 
     // Without a shadow map the toon ramp shades the surface. With one,
     // as MikuMikuDance's self-shadow does: the lit colour where the light
@@ -128,5 +131,7 @@ fn material_fragment(fragment: Fragment) -> vec4f {
     let shadowed = mix(select(lit, lit * toon_dark, has_toon), lit + specular, reached);
     let color = select(ramped, shadowed, shadow_exists());
 
-    return vec4f(color, params.diffuse.a * texture.a);
+    // A sphere map's alpha is the surface's too, as `full.fx` has it.
+    let sphere_alpha = select(painted_sphere.a, 1.0, mode == 0.0);
+    return vec4f(color, params.diffuse.a * texture.a * sphere_alpha);
 }
