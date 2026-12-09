@@ -1,0 +1,12 @@
+# Build output.
+/target/
+/dist/
+node_modules/
+# Local Cargo settings, such as a [patch.crates-io] onto a Celesta checkout's
+# crates to try unreleased changes.
+/.cargo/
+# Models, motions, and textures to try the plugin with, which are not
+# redistributed here.
+/assets/
+# The Celesta checkout the workflows build with.
+/celesta/
