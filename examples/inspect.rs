@@ -29,6 +29,31 @@ fn main() {
         model.rigid_bodies.len(),
         model.joints.len()
     );
+    let texture = |index: i32| {
+        usize::try_from(index)
+            .ok()
+            .and_then(|index| model.textures.get(index))
+            .map_or("-", String::as_str)
+    };
+    for (index, material) in model.materials.iter().enumerate() {
+        println!(
+            "material {index} {}: diffuse {:?} ambient {:?} specular {:?} power {} texture {} sphere {} ({:?}) toon {:?} edge {} {:?} size {} cull {} triangles {}",
+            material.name,
+            material.diffuse,
+            material.ambient,
+            material.specular,
+            material.specular_power,
+            texture(material.texture),
+            texture(material.sphere_texture),
+            material.sphere_mode,
+            material.toon,
+            material.edge,
+            material.edge_color,
+            material.edge_size,
+            !material.no_cull,
+            material.index_count / 3
+        );
+    }
     for (index, body) in model.rigid_bodies.iter().enumerate() {
         let numbers = body
             .size
