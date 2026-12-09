@@ -603,8 +603,12 @@ pub fn read(bytes: &[u8]) -> Result<Model> {
         }
         material.index_count = count as u32;
         drawn += u64::from(material.index_count);
-        for texture in [material.texture, material.sphere_texture] {
-            if texture >= textures as i32 {
+        let toon = match material.toon {
+            Toon::Texture(texture) => texture,
+            Toon::Shared(_) => -1,
+        };
+        for texture in [material.texture, material.sphere_texture, toon] {
+            if texture < -1 || texture >= textures as i32 {
                 return bad(format!(
                     "material {index} uses texture {texture}, of {textures}"
                 ));

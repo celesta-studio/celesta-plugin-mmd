@@ -22,8 +22,13 @@ pub fn resolve(folder: &Path, name: &str) -> Option<PathBuf> {
         .split(['\\', '/'])
         .filter(|part| !part.is_empty() && *part != ".")
     {
-        // A model's textures are under its own folder.
-        if part == ".." {
+        // A model's textures are under its own folder: no step out of it,
+        // and nothing that is a drive or a root on any system.
+        let plain = matches!(
+            Path::new(part).components().collect::<Vec<_>>().as_slice(),
+            [std::path::Component::Normal(_)]
+        );
+        if !plain || part.contains(':') {
             return None;
         }
         let exact = path.join(part);
@@ -38,7 +43,14 @@ pub fn resolve(folder: &Path, name: &str) -> Option<PathBuf> {
                 .path()
         };
     }
-    path.is_file().then_some(path)
+    // Whatever a link beside the model points to, the file is under the
+    // model's folder.
+    let inside = path
+        .canonicalize()
+        .ok()
+        .zip(folder.canonicalize().ok())
+        .is_some_and(|(file, folder)| file.starts_with(folder));
+    (inside && path.is_file()).then_some(path)
 }
 
 /// Decodes the image at `path`, whatever its name says it is.
@@ -70,5 +82,37 @@ fn pixels(image: image::DynamicImage) -> Pixels {
         width: image.width(),
         height: image.height(),
         rgba: image.into_raw(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_texture_is_found_under_the_models_folder_only() {
+        let root =
+            std::env::temp_dir().join(format!("celesta-mmd-textures-{}", std::process::id()));
+        let folder = root.join("model");
+        std::fs::create_dir_all(folder.join("Tex")).unwrap();
+        std::fs::write(folder.join("Tex/Face.PNG"), b"x").unwrap();
+        std::fs::write(root.join("secret.png"), b"x").unwrap();
+        // As a model writes it: backslashes, and any letter case.
+        let found = resolve(&folder, "tex\\face.png").unwrap();
+        assert_eq!(std::fs::read(found).unwrap(), b"x");
+        assert!(resolve(&folder, "./tex/face.png").is_some());
+        assert_eq!(resolve(&folder, "tex/missing.png"), None);
+        // Nothing outside the folder, however it is named.
+        assert_eq!(resolve(&folder, "..\\secret.png"), None);
+        assert_eq!(resolve(&folder, "tex/../../secret.png"), None);
+        assert_eq!(resolve(&folder, "C:\\secret.png"), None);
+        let absolute = root.join("secret.png");
+        assert_eq!(resolve(&folder, absolute.to_str().unwrap()), None);
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(root.join("secret.png"), folder.join("link.png")).unwrap();
+            assert_eq!(resolve(&folder, "link.png"), None);
+        }
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }
