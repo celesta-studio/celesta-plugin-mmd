@@ -246,59 +246,74 @@ impl Motion {
                     .push(MorphKey { frame, weight });
             }
         }
-        // Then the camera's and the light's, in files that have them.
-        if !reader.0.is_empty() {
-            for _ in 0..reader.count(61)? {
-                let frame = reader.u32()?;
-                let distance = reader.f32()?;
-                let target = Vec3::new(reader.f32()?, reader.f32()?, reader.f32()?);
-                let rotation = Vec3::new(reader.f32()?, reader.f32()?, reader.f32()?);
-                let curve = reader.take(24)?;
-                // Six curves of x1, x2, y1, y2.
-                let eases = std::array::from_fn(|value| {
-                    let point = |index: usize| f32::from(curve[value * 4 + index].min(127)) / 127.0;
-                    Ease {
-                        x1: point(0),
-                        x2: point(1),
-                        y1: point(2),
-                        y2: point(3),
+        // Then the camera's and the light's, in files that have them. After
+        // a model's keyframes some tools leave a tail that does not read:
+        // MikuMikuDance gives a model its bones and morphs all the same.
+        let model_frame = motion.last_frame;
+        let mut staging = || -> Result<(), String> {
+            if !reader.0.is_empty() {
+                for _ in 0..reader.count(61)? {
+                    let frame = reader.u32()?;
+                    let distance = reader.f32()?;
+                    let target = Vec3::new(reader.f32()?, reader.f32()?, reader.f32()?);
+                    let rotation = Vec3::new(reader.f32()?, reader.f32()?, reader.f32()?);
+                    let curve = reader.take(24)?;
+                    // Six curves of x1, x2, y1, y2.
+                    let eases = std::array::from_fn(|value| {
+                        let point =
+                            |index: usize| f32::from(curve[value * 4 + index].min(127)) / 127.0;
+                        Ease {
+                            x1: point(0),
+                            x2: point(1),
+                            y1: point(2),
+                            y2: point(3),
+                        }
+                    });
+                    let fov = reader.u32()? as f32;
+                    // 0 is a perspective view.
+                    let perspective = reader.take(1)?[0] == 0;
+                    if !(target.is_finite() && rotation.is_finite() && distance.is_finite()) {
+                        continue;
                     }
-                });
-                let fov = reader.u32()? as f32;
-                // 0 is a perspective view.
-                let perspective = reader.take(1)?[0] == 0;
-                if !(target.is_finite() && rotation.is_finite() && distance.is_finite()) {
-                    continue;
+                    motion.last_frame = motion.last_frame.max(frame);
+                    motion.cameras.push(CameraKey {
+                        frame,
+                        view: CameraView {
+                            target,
+                            rotation,
+                            distance,
+                            fov: fov.clamp(1.0, 125.0),
+                            perspective,
+                        },
+                        eases,
+                    });
                 }
-                motion.last_frame = motion.last_frame.max(frame);
-                motion.cameras.push(CameraKey {
-                    frame,
-                    view: CameraView {
-                        target,
-                        rotation,
-                        distance,
-                        fov: fov.clamp(1.0, 125.0),
-                        perspective,
-                    },
-                    eases,
-                });
             }
-        }
-        if !reader.0.is_empty() {
-            for _ in 0..reader.count(28)? {
-                let frame = reader.u32()?;
-                let color = Vec3::new(reader.f32()?, reader.f32()?, reader.f32()?);
-                let direction = Vec3::new(reader.f32()?, reader.f32()?, reader.f32()?);
-                if !(color.is_finite() && direction.is_finite()) {
-                    continue;
+            if !reader.0.is_empty() {
+                for _ in 0..reader.count(28)? {
+                    let frame = reader.u32()?;
+                    let color = Vec3::new(reader.f32()?, reader.f32()?, reader.f32()?);
+                    let direction = Vec3::new(reader.f32()?, reader.f32()?, reader.f32()?);
+                    if !(color.is_finite() && direction.is_finite()) {
+                        continue;
+                    }
+                    motion.last_frame = motion.last_frame.max(frame);
+                    motion.lights.push(LightKey {
+                        frame,
+                        color,
+                        direction,
+                    });
                 }
-                motion.last_frame = motion.last_frame.max(frame);
-                motion.lights.push(LightKey {
-                    frame,
-                    color,
-                    direction,
-                });
             }
+            Ok(())
+        };
+        if let Err(error) = staging() {
+            if motion.bones.is_empty() && motion.morphs.is_empty() {
+                return Err(error);
+            }
+            motion.cameras.clear();
+            motion.lights.clear();
+            motion.last_frame = model_frame;
         }
         motion.cameras.sort_by_key(|key| key.frame);
         motion.lights.sort_by_key(|key| key.frame);
@@ -483,6 +498,54 @@ pub fn read_pose(bytes: &[u8]) -> Result<HashMap<String, BonePose>, String> {
     Ok(poses)
 }
 
+/// Motions the tests write themselves.
+#[cfg(test)]
+pub(crate) mod fixtures {
+    use super::*;
+
+    /// A VMD's bytes: bone keys (name, frame, translation, radians about
+    /// Z) eased linearly, and morph keys (name, frame, weight).
+    pub(crate) fn vmd(
+        bones: &[(&str, u32, [f32; 3], f32)],
+        morphs: &[(&str, u32, f32)],
+    ) -> Vec<u8> {
+        let field = |name: &str| {
+            let mut field = vmd_name(name);
+            field.resize(15, 0);
+            field
+        };
+        let mut bytes = b"Vocaloid Motion Data 0002".to_vec();
+        bytes.resize(50, 0);
+        bytes.extend((bones.len() as u32).to_le_bytes());
+        for (name, frame, translation, angle) in bones {
+            bytes.extend(field(name));
+            bytes.extend(frame.to_le_bytes());
+            for value in translation {
+                bytes.extend(value.to_le_bytes());
+            }
+            for value in Quat::from_rotation_z(*angle).to_array() {
+                bytes.extend(value.to_le_bytes());
+            }
+            // Every control point on the diagonal.
+            bytes.extend([20; 64]);
+        }
+        bytes.extend((morphs.len() as u32).to_le_bytes());
+        for (name, frame, weight) in morphs {
+            bytes.extend(field(name));
+            bytes.extend(frame.to_le_bytes());
+            bytes.extend(weight.to_le_bytes());
+        }
+        bytes
+    }
+
+    pub(crate) fn motion(
+        bones: &[(&str, u32, [f32; 3], f32)],
+        morphs: &[(&str, u32, f32)],
+    ) -> Motion {
+        Motion::read(&vmd(bones, morphs)).unwrap()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -576,6 +639,24 @@ mod tests {
         assert_eq!(shift_jis(name).len(), 16);
         let motion = Motion::read(&vmd(name, &[(0, [1.0, 2.0, 3.0], 0.0, LINEAR)])).unwrap();
         assert!(motion.bone(&vmd_name(name), 0.0).is_some());
+    }
+
+    #[test]
+    fn a_models_motion_is_read_whatever_follows_its_morphs() {
+        // Some tools write a camera's count that the file does not hold
+        // after a model's keyframes.
+        let mut bytes = fixtures::vmd(&[("頭", 3, [1.0, 0.0, 0.0], 0.0)], &[("あ", 5, 1.0)]);
+        bytes.extend(1473_u32.to_le_bytes());
+        bytes.extend([7; 65]);
+        let motion = Motion::read(&bytes).unwrap();
+        assert!(motion.bone(&vmd_name("頭"), 0.0).is_some());
+        assert_eq!(motion.morph(&vmd_name("あ"), 9.0), Some(1.0));
+        assert_eq!(motion.last_frame, 5);
+        // With no model's keyframes before it, the file is refused.
+        let mut camera = fixtures::vmd(&[], &[]);
+        camera.extend(1473_u32.to_le_bytes());
+        camera.extend([7; 65]);
+        assert!(Motion::read(&camera).is_err());
     }
 
     #[test]
