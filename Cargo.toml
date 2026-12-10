@@ -25,9 +25,9 @@ path = "src/main.rs"
 # with (custom vertex attributes, morph targets for UVs, deformers, the
 # shared 3D space). It moves to the crates.io version once a release has
 # them.
-celesta-plugin = { git = "https://github.com/celesta-studio/Celesta", rev = "c37ccf0001f6c8e6484fa15aee958a66eedf14ab" }
+celesta-plugin = { git = "https://github.com/celesta-studio/Celesta", rev = "f931b23f80389be94c988dd72e84ce9ab8de670b" }
 # `KeyframeAnimation` and its easings, for the bone tracks.
-celesta-composition = { git = "https://github.com/celesta-studio/Celesta", rev = "c37ccf0001f6c8e6484fa15aee958a66eedf14ab" }
+celesta-composition = { git = "https://github.com/celesta-studio/Celesta", rev = "f931b23f80389be94c988dd72e84ce9ab8de670b" }
 # Shift_JIS, which PMD, VMD, and VPD files write their names in.
 encoding_rs = "0.8"
 glam = "0.30"

@@ -51,7 +51,7 @@ dependencies = [
 [[package]]
 name = "celesta-composition"
 version = "0.11.0"
-source = "git+https://github.com/celesta-studio/Celesta?rev=c37ccf0001f6c8e6484fa15aee958a66eedf14ab#c37ccf0001f6c8e6484fa15aee958a66eedf14ab"
+source = "git+https://github.com/celesta-studio/Celesta?rev=f931b23f80389be94c988dd72e84ce9ab8de670b#f931b23f80389be94c988dd72e84ce9ab8de670b"
 dependencies = [
  "base64",
  "serde",
@@ -62,7 +62,7 @@ dependencies = [
 [[package]]
 name = "celesta-plugin"
 version = "0.11.0"
-source = "git+https://github.com/celesta-studio/Celesta?rev=c37ccf0001f6c8e6484fa15aee958a66eedf14ab#c37ccf0001f6c8e6484fa15aee958a66eedf14ab"
+source = "git+https://github.com/celesta-studio/Celesta?rev=f931b23f80389be94c988dd72e84ce9ab8de670b#f931b23f80389be94c988dd72e84ce9ab8de670b"
 dependencies = [
  "libc",
  "serde",
