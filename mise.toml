@@ -1,0 +1,6 @@
+# What the component module's tests run on (`pnpm --dir js test`). The
+# plugin itself is built by a Celesta checkout's scripts/plugins/build.mts,
+# on that checkout's own Node.js and pnpm; these may differ from them.
+[tools]
+node = "26.13.0"
+pnpm = "12.24.0"

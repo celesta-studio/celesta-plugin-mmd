@@ -1,0 +1,40 @@
+# The MMD content plugin builds on its own, outside Celesta's workspace.
+[package]
+name = "celesta-plugin-mmd"
+description = "A Celesta content plugin that draws MikuMikuDance models (PMX, PMD) driven by VMD and VPD data."
+version = "0.0.1"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/celesta-studio/celesta-plugin-mmd"
+rust-version = "1.89"
+publish = false
+
+# Not a member of any other workspace, wherever the folder sits.
+[workspace]
+
+[lib]
+name = "celesta_plugin_mmd"
+path = "src/lib.rs"
+
+[[bin]]
+name = "celesta-plugin-mmd"
+path = "src/main.rs"
+
+[dependencies]
+# Celesta's plugin crate at the revision that has what the plugin draws
+# with (custom vertex attributes, morph targets for UVs, deformers, the
+# shared 3D space). It moves to the crates.io version once a release has
+# them.
+celesta-plugin = { git = "https://github.com/celesta-studio/Celesta", rev = "f931b23f80389be94c988dd72e84ce9ab8de670b" }
+# `KeyframeAnimation` and its easings, for the bone tracks.
+celesta-composition = { git = "https://github.com/celesta-studio/Celesta", rev = "f931b23f80389be94c988dd72e84ce9ab8de670b" }
+# Shift_JIS, which PMD, VMD, and VPD files write their names in.
+encoding_rs = "0.8"
+glam = "0.30"
+# The texture formats MMD models come with.
+image = { version = "0.25", default-features = false, features = ["bmp", "tga", "png", "jpeg", "dds", "gif"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+[build-dependencies]
+cc = "1"
