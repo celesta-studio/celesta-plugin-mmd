@@ -20,6 +20,16 @@ use std::sync::Arc;
 /// The seconds of one physics step.
 const STEP: f64 = 1.0 / 60.0;
 
+/// The last whole physics step at or before `seconds`. A frame's time is a
+/// frame number over a frame rate, which `/ STEP` can land just below a
+/// whole step (123/60 s gives 122.99…): a step is counted when the time
+/// is within a millionth of one.
+fn steps_at(seconds: f64) -> u32 {
+    (seconds / STEP + 1e-6)
+        .floor()
+        .clamp(0.0, f64::from(u32::MAX / 2)) as u32
+}
+
 /// The steps the physics runs holding the first pose before the motion
 /// starts, so that hair and skirts have settled when it does: two seconds.
 const PREROLL: u32 = 120;
@@ -674,20 +684,21 @@ impl ContentProvider for MmdProvider {
                 }
             }
         }
-        let mut globals = animated
-            .skeleton
-            .evaluate_with(&poses, &animated.ik_off(&placed, time));
+        // The bones before the physics, then where the physics carries
+        // its bones, then the bones deformed after the physics on top.
+        let ik_off = animated.ik_off(&placed, time);
+        let mut posed = animated.skeleton.pose(&poses, &ik_off);
+        let mut globals = posed.globals();
         let simulate = data.get("physics").and_then(Value::as_bool) != Some(false);
         if let (Some(physics), true) = (loaded.runs[0].physics.as_mut(), simulate) {
-            // The last whole step at or before the frame.
-            let steps =
-                PREROLL.saturating_add((time / STEP).floor().min(f64::from(u32::MAX / 2)) as u32);
+            let steps = PREROLL.saturating_add(steps_at(time));
             let world = physics.run_to(steps);
             let stepped = animated.globals(&placed, Animated::time_of(steps));
             globals = animated
                 .rig
                 .carry(&animated.skeleton, world, &stepped, &globals);
         }
+        let globals = animated.skeleton.finish(&mut posed, globals, &ik_off);
         // The box of the bones where the pose has them, with room for the
         // surface that follows them.
         let margin = animated.reach;
@@ -1054,6 +1065,23 @@ mod tests {
             whole.camera,
             scene(&mut provider, model, 0.0, json!({})).camera
         );
+    }
+
+    #[test]
+    fn a_frame_reaches_every_whole_step_before_it() {
+        for fps in [24_u32, 25, 30, 50, 60, 120] {
+            for frame in 0..20_000_u32 {
+                let expected = u64::from(frame) * 60 / u64::from(fps);
+                let seconds = f64::from(frame) / f64::from(fps);
+                assert_eq!(
+                    u64::from(steps_at(seconds)),
+                    expected,
+                    "frame {frame} at {fps}"
+                );
+            }
+        }
+        assert_eq!(steps_at(-1.0), 0);
+        assert_eq!(steps_at(f64::MAX), u32::MAX / 2);
     }
 
     #[test]
