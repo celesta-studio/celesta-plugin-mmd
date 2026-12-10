@@ -43,17 +43,21 @@ Changed to follow it:
   as they were. Whether MikuMikuDance's width changes with the camera's
   distance or the canvas's size has not been measured.
 
+- **Shading at the vertices.** MikuMikuDance works out where a sphere
+  map is read, how far a surface faces the light, and (without
+  self-shadow) the specular highlight at the vertices, and interpolates
+  them, as `full.fx` does. The plugin worked each out at the pixel from
+  the renormalised normal, which drew a bright line wherever a model's
+  normals turn sharply between two vertices (down the middle of a face,
+  under an eye, along the lips) and a harder highlight on a coarse mesh.
+  It now does as MikuMikuDance does, through a material's
+  `material_varyings`; a back face is shaded as its front is, too. On six
+  of eight frames the mean difference from MikuMikuDance fell (by 5 to
+  10 %), and the lines are gone; with self-shadow the highlight stays per
+  pixel, which is what MikuMikuDance's self-shadow frames show.
+
 Different, and not yet changed:
 
-- **Sphere maps and specular are per vertex in MikuMikuDance.** Where a
-  model's normals turn sharply between two vertices (down the middle of a
-  face, under an eye, along the lips), the plugin, which reads the sphere
-  map by each pixel's renormalised normal, draws a bright line that
-  MikuMikuDance does not: it reads the sphere map at the vertices and
-  interpolates, as `full.fx` does. Specular on a coarse mesh is smoother
-  in MikuMikuDance for the same reason. Following it needs a way for a
-  material's vertex code to hand values to its fragment code, which
-  Celesta does not have yet.
 - **Physics, against real-time playback only.** MikuMikuDance played in
   real time to a late frame of a dance (400, 900) leaves long hair hanging
   nearly straight, where the plugin's is swept along the move. Real-time

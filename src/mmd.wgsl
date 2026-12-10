@@ -63,14 +63,49 @@ fn painted(linear: vec3f) -> vec3f {
     return select(high, low, value <= vec3f(0.0031308));
 }
 
+// Towards the light: without one, MikuMikuDance's own, from above and
+// before the model.
+fn towards_light() -> vec3f {
+    return select(normalize(vec3f(0.5, 1.0, 0.5)), frame.lights[0].to_light.xyz, frame.light_count > 0u);
+}
+
+// The light's colour, as painted values.
+fn light_color() -> vec3f {
+    return select(vec3f(154.0 / 255.0), painted(frame.lights[0].color.rgb), frame.light_count > 0u);
+}
+
+// MikuMikuDance shades at the vertices and interpolates: where a sphere
+// map is read, how far the surface faces the light, and the specular
+// highlight. A model's normals may turn sharply between two vertices
+// (down the middle of a face), and each of these worked out at a pixel
+// from the renormalised normal would draw a line there that
+// MikuMikuDance does not. A back face is shaded as its front is.
+//
+// `[0].xy`: where the sphere map is read, by where the normal points on
+// screen. `[0].z`: the normal's dot with the way to the light. `[1].rgb`:
+// the specular highlight.
+fn material_varyings(vertex: Vertex) -> array<vec4f, 4> {
+    let seen = (frame.view * vec4f(vertex.normal, 0.0)).xy;
+    let to_light = towards_light();
+    let view = select(
+        safe_normalize(frame.forward.xyz),
+        safe_normalize(frame.eye.xyz - vertex.position),
+        frame.eye.w == 1.0,
+    );
+    let half_way = safe_normalize(to_light + view);
+    // `full.fx` has no test of the power: at 0 the whole specular colour
+    // is added everywhere, as `pow(x, 0)` is 1.
+    let shine = pow(max(dot(vertex.normal, half_way), 0.0), max(params.specular.w, 0.0));
+    return array<vec4f, 4>(
+        vec4f(seen * vec2f(0.5, -0.5) + 0.5, dot(vertex.normal, to_light), 0.0),
+        vec4f(shine * params.specular.rgb * light_color(), 0.0),
+        vec4f(0.0),
+        vec4f(0.0),
+    );
+}
+
 fn material_fragment(fragment: Fragment) -> vec4f {
-    // A face seen from behind is lit as its back.
-    let normal = fragment.normal * select(-1.0, 1.0, fragment.front_facing);
-    // Without a light, MikuMikuDance's own, from above and before the
-    // model.
-    let has_light = frame.light_count > 0u;
-    let to_light = select(normalize(vec3f(0.5, 1.0, 0.5)), frame.lights[0].to_light.xyz, has_light);
-    let light = select(vec3f(154.0 / 255.0), painted(frame.lights[0].color.rgb), has_light);
+    let light = light_color();
 
     let white = vec3f(1.0);
     let painted_texture = textureSample(texture_0, sampler_0, fragment.uv);
@@ -78,10 +113,8 @@ fn material_fragment(fragment: Fragment) -> vec4f {
         tinted(painted_texture.rgb, params.texture_factor, params.texture_sum, white),
         painted_texture.a,
     );
-    // The sphere map is looked up by where the normal points on screen.
-    let seen = (frame.view * vec4f(normal, 0.0)).xy;
     let mode = params.ambient.w;
-    let sphere_uv = select(seen * vec2f(0.5, -0.5) + 0.5, fragment.attributes[0].xy, mode == 3.0);
+    let sphere_uv = select(fragment.varyings[0].xy, fragment.attributes[0].xy, mode == 3.0);
     // A sphere map that is added does nothing at black, else at white.
     let painted_sphere = textureSample(texture_1, sampler_1, sphere_uv);
     let sphere = tinted(
@@ -92,7 +125,7 @@ fn material_fragment(fragment: Fragment) -> vec4f {
     );
     // The toon ramp, from its top (facing the light) to its bottom, and
     // its darkest colour.
-    let facing = dot(normal, to_light);
+    let facing = fragment.varyings[0].z;
     let toon = tinted(
         textureSample(texture_2, sampler_2, vec2f(0.0, 0.5 - 0.5 * facing)).rgb,
         params.toon_factor,
@@ -114,11 +147,7 @@ fn material_fragment(fragment: Fragment) -> vec4f {
     lit = select(lit, lit * sphere, mode == 1.0 || mode == 3.0);
     lit = select(lit, lit + sphere, mode == 2.0);
 
-    let half_way = safe_normalize(to_light + fragment.view);
-    // `full.fx` has no test of the power: at 0 the whole specular colour
-    // is added everywhere, as `pow(x, 0)` is 1.
-    let shine = pow(max(dot(normal, half_way), 0.0), max(params.specular.w, 0.0));
-    let specular = shine * params.specular.rgb * light;
+    let specular = fragment.varyings[1].rgb;
 
     // Without a shadow map the toon ramp shades the surface. With one,
     // as MikuMikuDance's self-shadow does: the lit colour where the light
@@ -128,7 +157,12 @@ fn material_fragment(fragment: Fragment) -> vec4f {
     // A surface without a ramp has no turning away to shade.
     let seen_by_light = shadow_visibility(fragment.position);
     let reached = select(seen_by_light, min(clamp(facing * 3.0, 0.0, 1.0), seen_by_light), has_toon);
-    let shadowed = mix(select(lit, lit * toon_dark, has_toon), lit + specular, reached);
+    // With self-shadow MikuMikuDance works the highlight out at each
+    // pixel, as `full.fx`'s self-shadow pass does.
+    let half_way = safe_normalize(towards_light() + fragment.view);
+    let shine = pow(max(dot(fragment.normal, half_way), 0.0), max(params.specular.w, 0.0));
+    let highlight = shine * params.specular.rgb * light;
+    let shadowed = mix(select(lit, lit * toon_dark, has_toon), lit + highlight, reached);
     let color = select(ramped, shadowed, shadow_exists());
 
     // A sphere map's alpha is the surface's too, as `full.fx` has it.
