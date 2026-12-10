@@ -1,9 +1,59 @@
 # What the plugin's output was compared with
 
-Nothing here has been compared with MikuMikuDance itself, which is the
-only reference. Two other things were looked at, on 2026-12-10, and what
-differs from them is a question to answer against MikuMikuDance, not
-something to change toward them.
+MikuMikuDance itself is the only reference. Its own renders were compared
+on 2026-12-10, below. Two other things were looked at the same day:
+MikuMikuEffect's `full.fx` and a compatible player. What differs from
+those two is a question to answer against MikuMikuDance, not something to
+change toward them.
+
+## MikuMikuDance v9.32 (x64), the same frames side by side
+
+Five models at MikuMikuDance's default camera (centre (0, 10, 0),
+distance 45, a field of view of 30°) and default light, at 1920×1080 with
+its defaults: anti-aliasing on, mipmaps (anisotropic filter) on, an edge
+thickness of 1.0. MikuMikuEffect was not installed. Its PNG export leaves
+the background transparent; the comparison ignores alpha.
+
+The same, within a few levels of 255 on a surface and a mean difference
+of 0.3 to 0.5 % of the frame:
+
+- **The colours of a surface**: the base colour, the texture, the toon
+  ramp, and sphere maps that multiply or add, on all five models. That
+  includes the two the compatible player drew differently (a model with
+  no diffuse colour, and one that relies on added sphere maps): the plugin
+  agrees with MikuMikuDance there.
+- **Bones and IK**: the pose of a dance frame with the physics off.
+- **The framing**, to the half pixel Direct3D 9 puts between them.
+- **Mipmaps**: MikuMikuDance has them on by default, as the plugin does.
+
+Changed to follow it:
+
+- **An edge's width.** MikuMikuDance's edges were about 1.4 pixels wide
+  where the plugin's were about 0.65; the plugin's are now twice as wide
+  as they were. Whether MikuMikuDance's width changes with the camera's
+  distance or the canvas's size has not been measured.
+
+Different, and not yet changed:
+
+- **Sphere maps and specular are per vertex in MikuMikuDance.** Where a
+  model's normals turn sharply between two vertices (down the middle of a
+  face, under an eye, along the lips), the plugin, which reads the sphere
+  map by each pixel's renormalised normal, draws a bright line that
+  MikuMikuDance does not: it reads the sphere map at the vertices and
+  interpolates, as `full.fx` does. Specular on a coarse mesh is smoother
+  in MikuMikuDance for the same reason. Following it needs a way for a
+  material's vertex code to hand values to its fragment code, which
+  Celesta does not have yet.
+- **Physics under a fast move.** At rest and early in a dance the hair
+  agrees. Later (frames 400 and 900 of the dance looked at) MikuMikuDance's
+  long hair hangs nearly straight where the plugin's is swept along the
+  move. MikuMikuDance was played in real time to those frames, so how many
+  physics steps it took is not known; this is not yet a finding about
+  either.
+- **Self-shadow.** On one model the two agree closely. On another
+  MikuMikuDance shadows most of the hair where the plugin lights it;
+  MikuMikuDance's shadow map at its default range is coarse, and how much
+  of that is worth following is open.
 
 ## MikuMikuEffect's `full.fx` (ver2.0), read line by line
 
