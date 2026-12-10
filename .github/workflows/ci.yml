@@ -1,9 +1,9 @@
 name: CI
 
-# By hand only while the repository is private: three runners for every
-# push are not wanted yet. `push` to main and `pull_request` come back when
-# it is published.
 on:
+  push:
+    branches: [main]
+  pull_request:
   workflow_dispatch:
 
 permissions:
@@ -11,7 +11,7 @@ permissions:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   # The component module's tests, which need no Celesta checkout. The
