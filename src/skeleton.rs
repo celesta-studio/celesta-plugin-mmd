@@ -65,6 +65,17 @@ pub struct Skeleton {
     order: Vec<usize>,
 }
 
+/// A pose part way: the bones deformed before the physics, which
+/// `Skeleton::finish` completes.
+pub struct Posed(Vec<State>);
+
+impl Posed {
+    /// Every bone's transform as it stands.
+    pub fn globals(&self) -> Vec<Mat4> {
+        self.0.iter().map(|state| state.global).collect()
+    }
+}
+
 /// One bone while a pose is worked out.
 #[derive(Clone, Copy)]
 struct State {
@@ -228,6 +239,14 @@ impl Skeleton {
     /// As `evaluate`, with the IK of each bone that `ik_off` marks left
     /// unsolved: its links keep the turns `poses` give them.
     pub fn evaluate_with(&self, poses: &[BonePose], ik_off: &[bool]) -> Vec<Mat4> {
+        let mut posed = self.pose(poses, ik_off);
+        let globals = posed.globals();
+        self.finish(&mut posed, globals, ik_off)
+    }
+
+    /// The bones not marked "after physics", deformed for `poses`: what
+    /// the physics starts from. `finish` deforms the rest.
+    pub fn pose(&self, poses: &[BonePose], ik_off: &[bool]) -> Posed {
         let mut states: Vec<State> = (0..self.bones.len())
             .map(|bone| State {
                 pose: poses.get(bone).copied().unwrap_or_default(),
@@ -238,10 +257,19 @@ impl Skeleton {
                 global: Mat4::IDENTITY,
             })
             .collect();
-        for after_physics in [false, true] {
-            self.deform(&mut states, after_physics, ik_off);
+        self.deform(&mut states, false, ik_off);
+        Posed(states)
+    }
+
+    /// Every bone's transform: `globals` (the bones `pose` deformed, as
+    /// the physics left them), then the bones marked "after physics"
+    /// deformed on top of them.
+    pub fn finish(&self, posed: &mut Posed, globals: Vec<Mat4>, ik_off: &[bool]) -> Vec<Mat4> {
+        for (state, global) in posed.0.iter_mut().zip(globals) {
+            state.global = global;
         }
-        states.iter().map(|state| state.global).collect()
+        self.deform(&mut posed.0, true, ik_off);
+        posed.globals()
     }
 
     /// What takes a vertex at rest to where bone `bone`'s transform
@@ -252,12 +280,19 @@ impl Skeleton {
 
     fn deform(&self, states: &mut [State], after_physics: bool, ik_off: &[bool]) {
         let mine = |bone: &usize| self.bones[*bone].after_physics == after_physics;
+        // The bones this pass starts from: those whose parent is not
+        // deformed in it, which it hangs on their parent as it stands.
+        let starts = |bone: usize| {
+            self.bones[bone]
+                .parent
+                .is_none_or(|parent| self.bones[parent].after_physics != after_physics)
+        };
         for &bone in self.order.iter().filter(|bone| mine(bone)) {
             self.update_local(states, bone);
         }
         for &bone in self.order.iter().filter(|bone| mine(bone)) {
-            if self.bones[bone].parent.is_none() {
-                self.update_global(states, bone);
+            if starts(bone) {
+                self.update_pass(states, bone, after_physics);
             }
         }
         for &bone in self.order.iter().filter(|bone| mine(bone)) {
@@ -272,9 +307,32 @@ impl Skeleton {
             }
         }
         for &bone in self.order.iter().filter(|bone| mine(bone)) {
-            if self.bones[bone].parent.is_none() {
-                self.update_global(states, bone);
+            if starts(bone) {
+                self.update_pass(states, bone, after_physics);
             }
+        }
+    }
+
+    /// `update_global` for a pass: the bones before the physics take every
+    /// bone below them along, as the physics starts from all of them; the
+    /// bones after it take only bones of their own pass, so a bone the
+    /// physics placed keeps that place.
+    fn update_pass(&self, states: &mut [State], bone: usize, after_physics: bool) {
+        if !after_physics {
+            return self.update_global(states, bone);
+        }
+        let mut pending = vec![bone];
+        while let Some(bone) = pending.pop() {
+            let parent = self.bones[bone]
+                .parent
+                .map_or(Mat4::IDENTITY, |parent| states[parent].global);
+            states[bone].global = parent * states[bone].local;
+            pending.extend(
+                self.bones[bone]
+                    .children
+                    .iter()
+                    .filter(|child| self.bones[**child].after_physics),
+            );
         }
     }
 
@@ -671,6 +729,38 @@ mod tests {
             let thigh = place(&globals[1]).distance(place(&globals[0]));
             assert!((thigh - 1.005).abs() < 1e-3, "{thigh}");
         }
+    }
+
+    /// A root, and a bone above it deformed after the physics.
+    fn after_physics_child() -> Skeleton {
+        let mut child = bone([0.0, 1.0, 0.0], 0);
+        child.flags = pmx::Bone::AFTER_PHYSICS;
+        Skeleton::new(&model(vec![bone([0.0, 0.0, 0.0], -1), child]))
+    }
+
+    #[test]
+    fn a_bone_deformed_after_the_physics_keeps_its_place_on_its_parent() {
+        let skeleton = after_physics_child();
+        let globals = skeleton.evaluate(&[]);
+        assert_eq!(place(&globals[1]), Vec3::new(0.0, 1.0, 0.0));
+        let mut poses = vec![BonePose::default(); 2];
+        poses[1].translation = Vec3::new(0.5, 0.0, 0.0);
+        assert_eq!(
+            place(&skeleton.evaluate(&poses)[1]),
+            Vec3::new(0.5, 1.0, 0.0)
+        );
+    }
+
+    #[test]
+    fn a_bone_deformed_after_the_physics_follows_where_the_physics_left_its_parent() {
+        let skeleton = after_physics_child();
+        let mut posed = skeleton.pose(&[], &[]);
+        // The physics moved the root two along X.
+        let mut globals = posed.globals();
+        globals[0] = Mat4::from_translation(Vec3::new(2.0, 0.0, 0.0));
+        let finished = skeleton.finish(&mut posed, globals, &[]);
+        assert_eq!(place(&finished[0]), Vec3::new(2.0, 0.0, 0.0));
+        assert_eq!(place(&finished[1]), Vec3::new(2.0, 1.0, 0.0));
     }
 
     #[test]
