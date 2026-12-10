@@ -38,10 +38,15 @@ of 0.3 to 0.5 % of the frame:
 
 Changed to follow it:
 
-- **An edge's width.** MikuMikuDance's edges were about 1.4 pixels wide
-  where the plugin's were about 0.65; the plugin's are now twice as wide
-  as they were. Whether MikuMikuDance's width changes with the camera's
-  distance or the canvas's size has not been measured.
+- **An edge's width.** The plugin's edges were about half as wide as
+  MikuMikuDance's. They were measured again at three camera distances,
+  two fields of view, and three canvas sizes. At 1920×1080 MikuMikuDance's
+  edges are one to two pixels wide, too thin to tell one width from
+  another half again as large; at 3840×2160 they can be measured, and the
+  plugin's now match there (about 1.5 times what they first were). Both
+  keep an edge's width on screen at any distance. Whether
+  MikuMikuDance's edges grow with the canvas exactly as the plugin's do
+  is not settled by these renders.
 
 - **Shading at the vertices.** MikuMikuDance works out where a sphere
   map is read, how far a surface faces the light, and (without
@@ -63,10 +68,16 @@ Different, and not yet changed:
   nearly straight, where the plugin's is swept along the move. Real-time
   playback is not a reference, though: three runs of the same steps to the
   same frame differ from each other in the hair and the skirt.
-- **Self-shadow.** On one model the two agree closely. On another
-  MikuMikuDance shadows most of the hair where the plugin lights it;
-  MikuMikuDance's shadow map at its default range is coarse, and how much
-  of that is worth following is open.
+- **Self-shadow acne.** On one model the two agree closely. On
+  MikuMikuDance's bundled model MikuMikuDance darkens most of the hair
+  where the plugin lights it, but not as a cast shadow: it is a mottle of
+  a surface shadowing itself, from a coarse shadow map and the very small
+  margin in `full.fx`'s shadow term (`max(Δz, 0) × 1500 − 0.3`). Changing
+  MikuMikuDance's shadow range from 8000 to 9500 changes the shadowed
+  area by about 4 % in either mode, so the map's reach is not the cause.
+  Following it would mean `full.fx`'s term on Celesta's map and
+  MikuMikuDance's projection, which is not known; the plugin does not
+  follow it, as a fault of the reference rather than its look.
 
 ## MikuMikuEffect's `full.fx` (ver2.0), read line by line
 

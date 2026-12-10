@@ -36,8 +36,12 @@ fn tinted(color: vec3f, factor: vec4f, sum: vec4f, none: vec3f) -> vec3f {
     return mix(none, color * factor.rgb + sum.rgb, factor.a + sum.a);
 }
 
-// The canvas height an edge of size 1 is one pixel wide at.
-const EDGE_HEIGHT: f32 = 540.0;
+// The canvas height an edge of size 1 is one pixel wide at: an edge keeps
+// its width on screen at any distance and grows with the canvas. Measured
+// against MikuMikuDance's own renders at 3840 by 2160, where its edges are
+// wide enough to measure; at 1920 by 1080 they are too thin to tell this
+// from widths half again as large or small.
+const EDGE_HEIGHT: f32 = 810.0;
 
 // The edge: the model's back faces, pushed out along where each vertex's
 // normal points on screen by the edge's size, so that they show around the

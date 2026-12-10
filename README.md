@@ -32,6 +32,7 @@ the model's comment as a notice when it opens one, and enforces nothing.
 | Prop | |
 | --- | --- |
 | `src` | The model: a `.pmx` or `.pmd` file. |
+| `width`, `height` | The layer's size in pixels, 1920 by 1080 by default. Inside a `<Scene3D>` the space sets it. |
 | `pose` | A `.vpd` pose, under the motions. |
 | `motion` | One `.vmd`, played from the sequence's start at 30 frames a second. |
 | `motions` | Several: `{ src, from?, loop?, fadeIn? }`, in frames of the sequence. Each plays from its `from` on and never ends (its last keyframe holds, or it loops). Where they overlap, a later one replaces the bones and morphs it has keyframes for and leaves the rest, so a body, a face, and a lip-sync motion combine. `fadeIn` blends what it replaces into it. |
