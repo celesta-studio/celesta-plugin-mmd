@@ -314,9 +314,10 @@ impl Motion {
             }
             Ok(())
         };
-        if let Err(error) = staging() {
+        let staged = staging();
+        if let Err(error) = &staged {
             if motion.bones.is_empty() && motion.morphs.is_empty() {
-                return Err(error);
+                return Err(error.clone());
             }
             motion.cameras.clear();
             motion.lights.clear();
@@ -350,7 +351,9 @@ impl Motion {
             }
             Ok(())
         };
-        if switches().is_err() {
+        // Where the camera's and the light's do not read, the reader is no
+        // longer where a section starts: nothing after them is read.
+        if staged.is_err() || switches().is_err() {
             motion.iks.clear();
             motion.shows.clear();
             motion.last_frame = staged_frame;
@@ -757,6 +760,23 @@ mod tests {
         assert_eq!(cut.ik(&left, 0.0), None);
         assert_eq!(cut.shown(15.0), None);
         assert!(cut.bone(&vmd_name("頭"), 0.0).is_some());
+    }
+
+    #[test]
+    fn what_follows_a_tail_that_does_not_read_is_not_read() {
+        // A camera count the file does not hold, then bytes that would
+        // read as "the model is hidden from frame 0" from where the
+        // count left off.
+        let mut bytes = fixtures::vmd(&[("頭", 0, [0.0; 3], 0.0)], &[]);
+        bytes.extend(u32::MAX.to_le_bytes());
+        bytes.extend(0_u32.to_le_bytes());
+        bytes.extend(1_u32.to_le_bytes());
+        bytes.extend(0_u32.to_le_bytes());
+        bytes.push(0);
+        bytes.extend(0_u32.to_le_bytes());
+        let motion = Motion::read(&bytes).unwrap();
+        assert!(motion.bone(&vmd_name("頭"), 0.0).is_some());
+        assert_eq!(motion.shown(0.0), None);
     }
 
     #[test]
