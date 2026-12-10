@@ -25,6 +25,16 @@ of 0.3 to 0.5 % of the frame:
 - **Bones and IK**: the pose of a dance frame with the physics off.
 - **The framing**, to the half pixel Direct3D 9 puts between them.
 - **Mipmaps**: MikuMikuDance has them on by default, as the plugin does.
+- **Physics, against the AVI export.** MikuMikuDance's AVI export renders
+  frame by frame without a clock, and is what a video is made with. At
+  frame 400 of a dance its long hair is swept along the move, as the
+  plugin's is. The export does not repeat exactly either: two exports of
+  the same frames differ in the hair by about as much as the plugin
+  differs from either (a mean difference of 0.8 % of the frame between
+  two exports, 1.2 to 1.4 % between the plugin and an export, at a
+  quarter of the size). An export at 60 frames a second differs from one
+  at 30 by as much again. So the plugin is within MikuMikuDance's own
+  spread there; nothing finer can be said from stills.
 
 Changed to follow it:
 
@@ -44,12 +54,11 @@ Different, and not yet changed:
   in MikuMikuDance for the same reason. Following it needs a way for a
   material's vertex code to hand values to its fragment code, which
   Celesta does not have yet.
-- **Physics under a fast move.** At rest and early in a dance the hair
-  agrees. Later (frames 400 and 900 of the dance looked at) MikuMikuDance's
-  long hair hangs nearly straight where the plugin's is swept along the
-  move. MikuMikuDance was played in real time to those frames, so how many
-  physics steps it took is not known; this is not yet a finding about
-  either.
+- **Physics, against real-time playback only.** MikuMikuDance played in
+  real time to a late frame of a dance (400, 900) leaves long hair hanging
+  nearly straight, where the plugin's is swept along the move. Real-time
+  playback is not a reference, though: three runs of the same steps to the
+  same frame differ from each other in the hair and the skirt.
 - **Self-shadow.** On one model the two agree closely. On another
   MikuMikuDance shadows most of the hair where the plugin lights it;
   MikuMikuDance's shadow map at its default range is coarse, and how much
