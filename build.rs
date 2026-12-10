@@ -48,15 +48,19 @@ fn main() {
     let mut build = cc::Build::new();
     build
         .cpp(true)
-        .std("c++11")
         .include(bullet)
         .include("src/physics")
         .warnings(false)
         .files(&files);
+    // C++14 is the oldest MSVC offers (it has no C++11 mode); the others
+    // take C++11, which is all Bullet and the C API need.
     if build.get_compiler().is_like_msvc() {
-        build.flag("/fp:precise").flag("/EHsc");
+        build.std("c++14").flag("/fp:precise").flag("/EHsc");
     } else {
-        build.flag("-ffp-contract=off").flag("-fno-fast-math");
+        build
+            .std("c++11")
+            .flag("-ffp-contract=off")
+            .flag("-fno-fast-math");
     }
     build.compile("celesta_mmd_physics");
 
