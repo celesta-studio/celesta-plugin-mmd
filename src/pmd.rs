@@ -126,7 +126,16 @@ pub fn read(bytes: &[u8], exists: &dyn Fn(&str) -> bool) -> Result<Model> {
         let position = reader.floats()?;
         let normal = reader.floats()?;
         let uv = reader.floats()?;
-        let bones = [i32::from(reader.u16()?), i32::from(reader.u16()?)];
+        // 0xFFFF is no bone, as some tools write the second of a vertex
+        // wholly on its first.
+        let bone = |index: u16| {
+            if index == 0xFFFF {
+                -1
+            } else {
+                i32::from(index)
+            }
+        };
+        let bones = [bone(reader.u16()?), bone(reader.u16()?)];
         let weight = f32::from(reader.u8()?.min(100)) / 100.0;
         // 1 turns the edge off at this vertex.
         let edge_off = reader.u8()? != 0;
@@ -481,10 +490,26 @@ pub fn read(bytes: &[u8], exists: &dyn Fn(&str) -> bool) -> Result<Model> {
     // What names a bone names one the model has, or none.
     let known = |bone: i32| bone < bones as i32;
     for (index, vertex) in model.vertices.iter().enumerate() {
-        if let Skinning::Bdef2 { bones: named, .. } = vertex.skinning
-            && let Some(bone) = named.iter().find(|bone| !known(**bone))
+        if let Skinning::Bdef2 {
+            bones: named,
+            weight,
+        } = vertex.skinning
         {
-            return bad(format!("vertex {index} follows bone {bone}, of {bones}"));
+            // No bone is allowed only where it carries no weight.
+            let unused = |at: usize| {
+                if at == 0 {
+                    weight == 0.0
+                } else {
+                    weight == 1.0
+                }
+            };
+            let refused = named
+                .iter()
+                .enumerate()
+                .find(|(at, bone)| !(known(**bone) && **bone >= 0 || **bone == -1 && unused(*at)));
+            if let Some((_, bone)) = refused {
+                return bad(format!("vertex {index} follows bone {bone}, of {bones}"));
+            }
         }
     }
     for (index, bone) in model.bones.iter().enumerate() {
@@ -567,6 +592,26 @@ mod tests {
         let edges: Vec<_> = model.vertices.iter().map(|v| v.edge_scale).collect();
         assert_eq!(edges, [1.0, 0.0, 1.0, 1.0]);
         assert_eq!(model.indices, [0, 1, 2, 0, 2, 3, 1, 3, 2]);
+    }
+
+    #[test]
+    fn a_vertex_bone_of_ffff_is_no_bone() {
+        // A vertex wholly on its first bone, its second written as 0xFFFF.
+        let mut pmd = sample();
+        pmd.vertices[0].bones = [1, 0xFFFF];
+        pmd.vertices[0].weight = 100;
+        let model = model(&pmd);
+        assert_eq!(
+            model.vertices[0].skinning,
+            Skinning::Bdef2 {
+                bones: [1, -1],
+                weight: 1.0
+            }
+        );
+        // 0xFFFF as the bone a vertex follows is still refused.
+        pmd.vertices[0].bones = [0xFFFF, 1];
+        pmd.vertices[0].weight = 100;
+        assert!(refusal(&pmd).contains("vertex 0"), "{}", refusal(&pmd));
     }
 
     #[test]
