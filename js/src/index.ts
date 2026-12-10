@@ -13,7 +13,7 @@ import type { BlinkTiming, LipSyncTrack, MouthShape } from '@celesta.studio/char
 import { PluginLayer, useCurrentFrame, useScene3D, useVideoConfig } from '@celesta.studio/react';
 import type { AssetInput, Easing, JsonValue, KeyframeAnimation, PluginLayerProps } from '@celesta.studio/react';
 
-import { clipIndex, motionData, mouthMorphs, paintedColor, trackData } from './data.ts';
+import { canvasSize, clipIndex, motionData, mouthMorphs, paintedColor, trackData } from './data.ts';
 import type { MotionData } from './data.ts';
 
 /** What a composition sets a bone to by hand, in MMD's own space and units. */
@@ -90,6 +90,13 @@ type Common = Omit<PluginLayerProps, 'plugin' | 'assets' | 'time' | 'data' | 'of
 export interface MmdProps extends Common {
   /** The model: a .pmx or .pmd file, with its textures beside it as it came. */
   src: AssetInput;
+  /**
+   * The layer's width in pixels, from 1 to 16384. Default 1920. Inside a
+   * `<Scene3D>` the space sets the canvas, and this throws.
+   */
+  width?: number;
+  /** The layer's height in pixels, from 1 to 16384. Default 1080. */
+  height?: number;
   /** A pose: a .vpd file. */
   pose?: AssetInput;
   /** One motion, played from the sequence's start. Do not combine with `motions`. */
@@ -185,6 +192,8 @@ export interface MmdData {
   /** `color` as the painted values, each from 0 to 1. */
   light?: { direction: [number, number, number]; color?: [number, number, number] };
   selfShadow?: true;
+  /** The layer's size in pixels. Left out inside a `<Scene3D>`, whose canvas the model is drawn on. */
+  canvas?: [number, number];
   physics?: false;
 }
 
@@ -193,6 +202,8 @@ const BLINK = { open: 0, half: 0.5, closed: 1 } as const;
 /** The props `<Mmd>` turns into assets and data rather than passing to its layer. */
 const OWN_PROPS = [
   'src',
+  'width',
+  'height',
   'pose',
   'motion',
   'motions',
@@ -234,7 +245,14 @@ export function mmdElementProps(props: MmdProps, frame: number, fps: number, mem
   motions.forEach((motion, index) => {
     if (clipIndex(motions, index) === index) clips[`motion${index}`] = motion.src;
   });
-  const data = frameData(props, frame, fps, motions);
+  if (member && (props.width !== undefined || props.height !== undefined)) {
+    throw new Error('Mmd width and height do not apply inside <Scene3D>: the space sets the canvas');
+  }
+  const data: MmdData = {
+    ...frameData(props, frame, fps, motions),
+    // A member is drawn on its space's canvas, which the plugin is told.
+    ...(member ? {} : { canvas: canvasSize(props.width, props.height) }),
+  };
   // A camera's motion brings a light with it, MikuMikuDance's own when
   // the file has none.
   const moved = props.cameraMotion !== undefined;

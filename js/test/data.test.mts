@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { keyframeAnimation, motionData, mouthMorphs, paintedColor, trackData } from '../src/data.ts';
+import { canvasSize, keyframeAnimation, motionData, mouthMorphs, paintedColor, trackData } from '../src/data.ts';
 import type { Shape } from '../src/data.ts';
 
 describe('motionData', () => {
@@ -92,6 +92,20 @@ describe('mouthMorphs', () => {
 
   it('refuses a smoothing that is not a number of frames', () => {
     expect(() => mouthMorphs({ mouth: 'a', mouthSmoothing: -1 }, 0, 30)).toThrow('mouthSmoothing');
+  });
+});
+
+describe('canvasSize', () => {
+  it('is 1920x1080 unless the composition says', () => {
+    expect(canvasSize(undefined, undefined)).toEqual([1920, 1080]);
+    expect(canvasSize(1080, 1920)).toEqual([1080, 1920]);
+    expect(canvasSize(960, undefined)).toEqual([960, 1080]);
+  });
+
+  it('refuses a side Celesta does not draw', () => {
+    expect(() => canvasSize(0, 540)).toThrow('from 1 to 16384');
+    expect(() => canvasSize(960, 20000)).toThrow('from 1 to 16384');
+    expect(() => canvasSize(Number.NaN, 540)).toThrow('from 1 to 16384');
   });
 });
 

@@ -170,6 +170,22 @@ function vowelWeights(props: Mouth, frame: number, fps: number): Partial<Record<
   return Object.fromEntries(Object.entries(sums).map(([vowel, sum]) => [vowel, sum / total]));
 }
 
+/** The longest side of a layer's canvas Celesta draws, in pixels. */
+const MAX_CANVAS_SIDE = 16384;
+
+/**
+ * `[width, height]` a model drawn alone is drawn at: as given, else
+ * 1920x1080. A size Celesta does not draw throws here rather than failing
+ * every frame.
+ */
+export function canvasSize(width: number | undefined, height: number | undefined): [number, number] {
+  const size: [number, number] = [width ?? 1920, height ?? 1080];
+  if (!size.every((side) => Number.isFinite(side) && side >= 1 && side <= MAX_CANVAS_SIDE)) {
+    throw new Error(`Mmd width and height are from 1 to ${MAX_CANVAS_SIDE} pixels (got [${size.join(', ')}])`);
+  }
+  return size;
+}
+
 /** `#rgb` or `#rrggbb` as its three values from 0 to 1, as painted. */
 export function paintedColor(color: string): [number, number, number] {
   const match = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(color);

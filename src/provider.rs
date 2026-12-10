@@ -341,6 +341,27 @@ fn view(data: Option<&Value>, animated: &Animated) -> Result<Option<Option<Camer
     ))))
 }
 
+/// A frame's `canvas`, the size in pixels a model drawn alone is drawn at:
+/// `None` without one.
+fn canvas(data: Option<&Value>) -> Result<Option<[f32; 2]>, String> {
+    let Some(data) = data else {
+        return Ok(None);
+    };
+    let sides = data
+        .as_array()
+        .filter(|sides| sides.len() == 2)
+        .and_then(|sides| {
+            let side = |index: usize| sides[index].as_f64().map(|side| side as f32);
+            Some([side(0)?, side(1)?])
+        })
+        .ok_or("canvas is a width and a height")?;
+    let longest = celesta_plugin::scene::MAX_SCENE_CANVAS_SIDE;
+    if !sides.iter().all(|side| (1.0..=longest).contains(side)) {
+        return Err(format!("canvas sides are from 1 to {longest} pixels"));
+    }
+    Ok(Some(sides))
+}
+
 /// A frame's `light`: its colour, as painted values, and the way it
 /// travels, in MikuMikuDance's space. `None` without one.
 fn light(data: Option<&Value>) -> Result<Option<(Vec3, Vec3)>, String> {
@@ -718,6 +739,11 @@ impl ContentProvider for MmdProvider {
             // A shared 3D space has a shadow map of its own.
             shadow: space.is_none()
                 && data.get("selfShadow").and_then(Value::as_bool) == Some(true),
+            // A member is drawn on its space's canvas.
+            canvas: match space {
+                Some(_) => None,
+                None => canvas(data.get("canvas")).map_err(failed)?,
+            },
         };
         let mut frame = scene::frame(&loaded.scene, time, skins, &weights, &staging);
         // A motion may hide the model, as MikuMikuDance's "表示" does.
@@ -1028,6 +1054,45 @@ mod tests {
             whole.camera,
             scene(&mut provider, model, 0.0, json!({})).camera
         );
+    }
+
+    #[test]
+    fn a_model_drawn_alone_is_drawn_at_the_size_the_composition_gives() {
+        let folder = Folder::new("canvas");
+        let (mut provider, model) = opened(&folder, &[]);
+        let frame = scene(&mut provider, model, 0.0, json!({ "canvas": [960, 540] }));
+        assert_eq!(frame.canvas, Some([960.0, 540.0]));
+        // Seen whole from the front at any aspect: a square canvas is
+        // seen from further away than a wide one, to hold the model's
+        // width.
+        let mut distance = |canvas: Value| {
+            let frame = scene(&mut provider, model, 0.0, json!({ "canvas": canvas }));
+            seen(&frame, 1.0).0.z
+        };
+        let (square, wide) = (distance(json!([540, 540])), distance(json!([1920, 1080])));
+        assert!(square > wide, "{square} {wide}");
+        // Without one, Celesta's default; in a space, the space's.
+        assert_eq!(scene(&mut provider, model, 0.0, json!({})).canvas, None);
+        let space = SpaceInputs {
+            canvas: [640.0, 480.0],
+            camera: None,
+            lights: None,
+        };
+        let member = provider
+            .frame(model, 0.0, &json!({ "canvas": [960, 540] }), Some(&space))
+            .unwrap();
+        let ContentFrame::Scene(member) = member else {
+            panic!("a scene");
+        };
+        assert_eq!(member.canvas, None);
+        for bad in [
+            json!({ "canvas": [0, 540] }),
+            json!({ "canvas": [960] }),
+            json!({ "canvas": [20000, 540] }),
+            json!({ "canvas": "wide" }),
+        ] {
+            assert!(provider.frame(model, 0.0, &bad, None).is_err(), "{bad}");
+        }
     }
 
     #[test]

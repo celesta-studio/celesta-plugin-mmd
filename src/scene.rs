@@ -713,6 +713,9 @@ pub struct Staging {
     pub bounds: Option<([f32; 3], [f32; 3])>,
     /// Whether a model drawn alone shadows itself.
     pub shadow: bool,
+    /// The size a model drawn alone is drawn at, when the composition
+    /// gives one: the layer's, else the model's 1920 by 1080.
+    pub canvas: Option<[f32; 2]>,
 }
 
 /// The model with each bone's skinning matrix `skins` (in Celesta's space,
@@ -732,7 +735,8 @@ pub fn frame(
     // Far enough to hold the model's height, and its width at the
     // canvas's aspect, with a tenth to spare.
     let tangent = (FOV / 2.0).tan();
-    let aspect = CANVAS[0] / CANVAS[1];
+    let canvas = staging.canvas.unwrap_or(CANVAS);
+    let aspect = canvas[0] / canvas[1];
     let distance =
         (height / 2.0).max(width / 2.0 / aspect) * 1.1 / tangent + (greatest[2] - centre[2]);
     let mut view = IDENTITY;
@@ -766,7 +770,7 @@ pub fn frame(
         Vec3::new(-0.5, -1.0, 0.5)
     };
     SceneFrame {
-        canvas: None,
+        canvas: staging.canvas,
         camera: staging.sees.then(|| staging.camera.unwrap_or(fitted)),
         lights: staging.lit.then(|| Lights {
             directional: vec![DirectionalLight {
