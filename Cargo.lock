@@ -50,8 +50,9 @@ dependencies = [
 
 [[package]]
 name = "celesta-composition"
-version = "0.11.0"
-source = "git+https://github.com/celesta-studio/Celesta?rev=f931b23f80389be94c988dd72e84ce9ab8de670b#f931b23f80389be94c988dd72e84ce9ab8de670b"
+version = "0.12.0-beta.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b271a2a5d2d1f62d197df7d535f09d943d5c62dd9c78577404f51e1ed12652ea"
 dependencies = [
  "base64",
  "serde",
@@ -61,8 +62,9 @@ dependencies = [
 
 [[package]]
 name = "celesta-plugin"
-version = "0.11.0"
-source = "git+https://github.com/celesta-studio/Celesta?rev=f931b23f80389be94c988dd72e84ce9ab8de670b#f931b23f80389be94c988dd72e84ce9ab8de670b"
+version = "0.12.0-beta.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "787a55ab87b381c3a5ee83548caa633c18e6e3f1d968afba413eecdba731b9be"
 dependencies = [
  "libc",
  "serde",
