@@ -1,0 +1,133 @@
+name: Build
+
+# Checks and tests the plugin, and builds it on each target it is released
+# for, for ci.yml and release.yml. Each target's runner builds the plugin with
+# @celesta.studio/plugin-build and uploads two artifacts: registry-<target>,
+# the archive registry.celesta.studio takes (celesta-studio.mmd/<target>.zip),
+# and download-<target>, the ZIP for the GitHub release.
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # Every target the plugin is released for: the package job's matrix, one
+  # runner each. Each target's manifest names every target's program.
+  PLUGIN_TARGETS: linux-x86_64,macos-aarch64,windows-x86_64
+
+jobs:
+  # The component module's type check and tests. The module is the same on
+  # every system.
+  module:
+    name: Test the component module
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      # Node.js and pnpm as mise.lock pins them.
+      - uses: jdx/mise-action@v5.6.0
+        with:
+          version: 2026.12.6
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm test
+
+  test:
+    name: Test (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Linux x64, os: ubuntu-latest }
+          - { name: macOS arm64, os: macos-latest }
+          - { name: Windows x64, os: windows-latest }
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: stable
+          components: clippy, rustfmt
+      - uses: swatinem/rust-cache@v2.9.3
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --locked
+      # Spike 3: what a step costs on this runner. A hosted runner's
+      # timings are rough; the table is read from the job's log.
+      - run: cargo run --release --locked --bin spike-cost
+      - run: cargo run --release --locked --example boundary
+
+  package:
+    name: Package ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-x86_64
+            os: ubuntu-24.04
+            # As Celesta's plugin-release.yml: the program's glibc requirement
+            # comes from this image, so it loads on Ubuntu 22.04 (glibc 2.35)
+            # and later, as Celesta's own Linux plugins do.
+            container: ubuntu:22.04
+          - target: macos-aarch64
+            os: macos-latest
+          # .cargo/config.toml links the C and C++ runtimes statically.
+          - target: windows-x86_64
+            os: windows-latest
+    runs-on: ${{ matrix.os }}
+    # Empty, so the job runs on the runner itself, for the other targets.
+    container: ${{ matrix.container }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # The tools the runner image has and the base image lacks: git for
+      # checkout, a C and C++ toolchain for Cargo and Bullet, curl for
+      # rustup, xz for mise's Node.js, zstd for actions/cache.
+      - name: Install the base image's build tools
+        if: matrix.container != ''
+        shell: sh
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            ca-certificates curl git build-essential pkg-config xz-utils zstd
+
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: stable
+
+      - uses: swatinem/rust-cache@v2.9.3
+
+      # Node.js and pnpm as mise.lock pins them.
+      - uses: jdx/mise-action@v5.6.0
+        with:
+          version: 2026.12.6
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Package
+        run: |
+          pnpm exec celesta-plugin-build --targets "$PLUGIN_TARGETS" \
+            --registry dist/registry --download dist/release
+
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: registry-${{ matrix.target }}
+          path: dist/registry/
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: download-${{ matrix.target }}
+          path: dist/release/
+          if-no-files-found: error
