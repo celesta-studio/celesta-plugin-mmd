@@ -4,9 +4,9 @@ A [Celesta](https://github.com/celesta-studio/Celesta) plugin that draws
 MikuMikuDance models (PMX 2.0 and 2.1, PMD) driven by VMD motions, cameras
 and lights, and VPD poses, with their physics.
 
-Work in progress. It needs a Celesta that has custom vertex attributes,
-morph targets for UVs, deformers, and the shared 3D space, which no release
-has yet: `Cargo.toml` pins the revision.
+Work in progress. It needs Celesta 0.12.0-beta.1 or a later 0.12 release,
+the first with custom vertex attributes, morph targets for UVs, deformers,
+and the shared 3D space.
 
 ## Using it
 
@@ -99,7 +99,7 @@ how something works, it is a guide and not the reference.
 ## Building
 
 A Rust toolchain, a C++ compiler (for Bullet), and a checkout of Celesta
-for its plugin build script:
+(v0.12.0-beta.1 or a later 0.12 release) for its plugin build script:
 
 ```sh
 cargo test
