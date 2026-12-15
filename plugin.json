@@ -1,0 +1,18 @@
+{
+  "id": "celesta-studio.mmd",
+  "version": "0.0.1",
+  "celesta": ">=0.12.0-beta.1, <1.0.0",
+  "license": "(MIT OR Apache-2.0) AND Zlib",
+  "module": "js/src/index.ts",
+  "cargoPackage": "celesta-plugin-mmd",
+  "licenses": ["LICENSE-MIT", "LICENSE-APACHE", "vendor/bullet3/LICENSE.txt"],
+  "components": [
+    {
+      "name": "Mmd",
+      "label": "MMD model",
+      "src": "model",
+      "extensions": ["pmx", "pmd"],
+      "aspect": 1.7777778
+    }
+  ]
+}

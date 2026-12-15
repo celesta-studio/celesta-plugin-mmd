@@ -1,0 +1,70 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "config:recommended",
+    ":maintainLockFilesWeekly"
+  ],
+  "vulnerabilityAlerts": {
+    "labels": [
+      "security"
+    ]
+  },
+  "osvVulnerabilityAlerts": true,
+  "dependencyDashboard": {
+    "osvVulnerabilitySummary": "unresolved"
+  },
+  "customManagers": [
+    {
+      "description": "The mise that jdx/mise-action installs, which reads mise.lock: an input of the action, not a version of it.",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^\\.github/workflows/[^/]+\\.yml$/"
+      ],
+      "matchStrings": [
+        "uses: jdx/mise-action@[^\\n]+\\n\\s+with:\\n\\s+version: (?<currentValue>\\d+\\.\\d+\\.\\d+)"
+      ],
+      "depNameTemplate": "mise",
+      "packageNameTemplate": "jdx/mise",
+      "datasourceTemplate": "github-releases",
+      "extractVersionTemplate": "^v(?<version>\\d+\\.\\d+\\.\\d+)$"
+    }
+  ],
+  "ignorePaths": [
+    "**/node_modules/**",
+    "**/vendor/**"
+  ],
+  "packageRules": [
+    {
+      "description": "pnpm refuses packages younger than its minimumReleaseAge (1 day by default), so a younger update fails pnpm install in CI. Waiting longer also leaves room for the dependencies it pulls in, released alongside it, and for npm's 72-hour unpublish window. Crates and actions wait as long, for the same reason. Runtimes (Node.js, Rust) are not held back.",
+      "matchDatasources": [
+        "npm",
+        "crate",
+        "github-tags"
+      ],
+      "minimumReleaseAge": "3 days"
+    },
+    {
+      "description": "mise.toml and mise.lock pin the same pnpm.",
+      "matchDepNames": [
+        "pnpm"
+      ],
+      "groupName": "pnpm",
+      "separateMajorMinor": false
+    },
+    {
+      "description": "mise.toml and mise.lock pin the same Node.js.",
+      "matchDepNames": [
+        "node"
+      ],
+      "groupName": "Node.js",
+      "separateMajorMinor": false
+    },
+    {
+      "description": "A change of an action's version also needs .github/workflows/actions.lock written again by `gh actions-lock`, which Renovate does not run: one pull request for all of them, to relock once.",
+      "matchManagers": [
+        "github-actions"
+      ],
+      "groupName": "GitHub Actions"
+    }
+  ]
+}
