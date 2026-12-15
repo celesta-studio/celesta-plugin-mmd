@@ -13,4 +13,3 @@ minimumReleaseAgeExclude:
   - '@celesta.studio/plugin-build@0.12.0-beta.1'
   - '@celesta.studio/react@0.12.0-beta.1'
   - '@celesta.studio/text@0.12.0-beta.1'
-  - '@types/react@19.3.4'
