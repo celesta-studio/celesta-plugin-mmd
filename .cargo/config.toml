@@ -1,0 +1,7 @@
+# Links the C and C++ runtimes statically on Windows (MSVC), for the program
+# and for Bullet, which build.rs compiles with the cc crate (/MT under
+# crt-static). @celesta.studio/plugin-build does not bundle the Visual C++
+# runtime's DLLs, so without this the plugin would need the Visual C++
+# Redistributable on the user's computer.
+[target.'cfg(all(target_os = "windows", target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]
