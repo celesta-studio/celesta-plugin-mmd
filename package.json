@@ -1,0 +1,25 @@
+{
+  "name": "celesta-plugin-mmd",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Builds the MMD plugin with @celesta.studio/plugin-build and tests its component module (js/). The module is type-checked against the react and @celesta.studio/* packages installed here; the build leaves them to the Celesta that loads the plugin.",
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "build": "celesta-plugin-build",
+    "test": "tsc -p js && tsc -p js/test && vitest run --root js"
+  },
+  "devDependencies": {
+    "@celesta.studio/character": "0.12.0-beta.1",
+    "@celesta.studio/plugin-build": "0.12.0-beta.1",
+    "@celesta.studio/react": "0.12.0-beta.1",
+    "@types/node": "^26.0.0",
+    "@types/react": "^19.3.4",
+    "react": "^19.3.1",
+    "typescript": "^5.9.3",
+    "vitest": "^5.0.3"
+  }
+}
