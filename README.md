@@ -98,24 +98,67 @@ how something works, it is a guide and not the reference.
 
 ## Building
 
-A Rust toolchain, a C++ compiler (for Bullet), and a checkout of Celesta
-(v0.12.0-beta.1 or a later 0.12 release) for its plugin build script:
+A Rust toolchain, a C++ compiler (for Bullet), and Node.js and pnpm (the
+versions `mise.toml` pins). The plugin is built with
+[`@celesta.studio/plugin-build`](https://www.npmjs.com/package/@celesta.studio/plugin-build),
+which builds the program with Cargo, type-checks the component module
+(`js/src/index.ts`) against the `react` and `@celesta.studio/*` packages
+`package.json` installs and bundles it, and writes the manifest from
+`plugin.json`:
+
+```sh
+pnpm install
+pnpm build
+```
+
+It writes the plugin directory to `dist/celesta-studio.mmd`, which Celesta
+loads from `--plugin-dir dist`, `CELESTA_PLUGIN_PATH`, or a folder added in
+the app's Plugins tab:
+
+```sh
+celesta export --react demo.tsx still.png --frame 0 --plugin-dir dist
+```
+
+The manifest's `celesta` range is the one `plugin.json` gives. The build
+fails unless it includes the version of `@celesta.studio/plugin-build` and
+the `celesta-plugin` crate `Cargo.lock` holds, so move the three together.
+
+On Windows (MSVC), `.cargo/config.toml` links the C and C++ runtimes
+statically, so the plugin needs no Visual C++ Redistributable. Local Cargo
+settings, such as a `[patch.crates-io]` onto a Celesta checkout's crates,
+go in another file under `.cargo/` (it is git-ignored), passed with
+`cargo --config .cargo/local.toml`.
+
+## Tests
 
 ```sh
 cargo test
-pnpm --dir js install && pnpm --dir js test
-node <celesta>/scripts/plugins/build.mts . --out dist
+cargo clippy --all-targets -- -D warnings
+pnpm test
 ```
 
-Then, from the Celesta checkout:
-
-```sh
-cargo run -p celesta-exporter -- --react entry.tsx out.png --frame 0 \
-  --plugin-dir <this repository>/dist --allow-plugin celesta-studio.mmd
-```
+`pnpm test` type-checks the component module and runs its tests.
 
 Models, motions, and textures are not part of this repository and must not
 be committed to it: the tests build what they read themselves.
+
+## Releases
+
+CI (`.github/workflows/ci.yml`) lints and tests the plugin and builds it for
+`linux-x86_64`, `macos-aarch64`, and `windows-x86_64`.
+
+A release is a tag `v<version>`, where the version is the one `Cargo.toml`,
+`plugin.json`, and `package.json` all give. `.github/workflows/release.yml`
+then builds every target, attaches the downloads to a GitHub release, and,
+when the repository variable `REGISTRY_PUBLISH` is `true`, attests the
+registry archives and publishes them to registry.celesta.studio with
+[`celesta-studio/publish-plugin-action`](https://github.com/celesta-studio/publish-plugin-action).
+The registry takes them from that workflow because this repository and
+`release.yml` are registered there for `celesta-studio.mmd` (Trusted
+Publishing), so keep the file's name.
+
+The plugin's version is its own, apart from Celesta's: bump it in the three
+files and `Cargo.lock` together.
 
 ## Licence
 

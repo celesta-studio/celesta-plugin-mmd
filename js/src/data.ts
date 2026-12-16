@@ -1,7 +1,7 @@
 // What `<Mmd>`'s props become in the data the plugin reads each frame: the
 // parts that are plain functions of the props, the frame, and the frame
-// rate. Nothing here uses Celesta's packages, so the tests need no
-// checkout; the types are the shapes of Celesta's own.
+// rate. Nothing here uses Celesta's packages, so the tests import it
+// alone; the types are the shapes of Celesta's own.
 
 /** A value of a track at a frame of the enclosing sequence. */
 export interface Keyframe {
