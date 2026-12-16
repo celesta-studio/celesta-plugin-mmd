@@ -163,8 +163,24 @@ files and `Cargo.lock` together.
 ## Licence
 
 The plugin is licensed under either of the [MIT licence](LICENSE-MIT) or
-the [Apache License 2.0](LICENSE-APACHE), at your option. Bullet, under
-`vendor/bullet3`, is under the zlib licence
-([`vendor/bullet3/LICENSE.txt`](vendor/bullet3/LICENSE.txt)); see
-[`vendor/README.md`](vendor/README.md) for what is vendored, and
-[`src/toons/README.md`](src/toons/README.md) for the shared toon ramps.
+the [Apache License 2.0](LICENSE-APACHE), at your option. It includes work
+of others, which [`NOTICE`](NOTICE) lists:
+
+- Bullet, under `vendor/bullet3`, is under the zlib licence
+  ([`vendor/bullet3/LICENSE.txt`](vendor/bullet3/LICENSE.txt)); see
+  [`vendor/README.md`](vendor/README.md) for what is vendored.
+- The inverse kinematics in `src/skeleton.rs` is ported from
+  [saba](https://github.com/benikabocha/saba), under the MIT licence
+  ([`LICENSE-saba`](LICENSE-saba)).
+- The shared toon ramps are MikuMikuDance's, under its terms of use (its
+  `readme.txt`), which `NOTICE` sums up; the PNG files are three.js's
+  encodings of them, under the MIT licence
+  ([`LICENSE-three.js`](LICENSE-three.js)). See
+  [`src/toons/README.md`](src/toons/README.md).
+
+So the plugin as distributed is
+`(MIT OR Apache-2.0) AND MIT AND Zlib AND LicenseRef-MikuMikuDance`, as
+`plugin.json` gives it, with `licenseRefs` naming the last. The plugin directory ships these files, and a
+released one also the license texts of the other crates its program is
+built from, under `licenses/rust/`, with the list in
+`licenses/rust-packages.json`.

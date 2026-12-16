@@ -1,0 +1,35 @@
+The MMD plugin for Celesta includes work of others:
+
+- Bullet Physics 3.25, under the zlib licence (LICENSE.txt). Its sources
+  are compiled into the plugin's program unmodified.
+  https://github.com/bulletphysics/bullet3
+
+- saba, by benikabocha, under the MIT licence (LICENSE-saba). The plugin's
+  inverse kinematics (the CCD solver, the solver for links that turn about
+  one axis, and the decomposition of a turn into Euler angles) is ported
+  from saba's MMDIkSolver, and the order in which bones are deformed
+  follows saba's PMXModel.
+  https://github.com/benikabocha/saba
+
+- MikuMikuDance's shared toon textures, toon01 to toon10, by Yu Higuchi
+  (樋口優), part of MikuMikuDance's distribution (the files Data/toon01.bmp
+  to Data/toon10.bmp). The program carries their pixels, unchanged, for
+  models that name them by number, as other MikuMikuDance players do. They
+  stay their author's: neither the plugin's licences nor three.js's apply
+  to them. They are distributed under MikuMikuDance's terms of use, in its
+  readme.txt (LicenseRef-MikuMikuDance in the plugin's manifest).
+  https://sites.google.com/view/vpvp/
+
+  As of MikuMikuDance 9.32, that readme lets anyone use MikuMikuDance
+  freely, commercially or not, without contacting its author, and asks
+  that MikuMikuDance itself be redistributed commercially only with the
+  permission of Crypton Future Media, who hold the rights to the
+  characters of the models it comes with. It does not forbid
+  redistributing the toon textures. The plugin carries these ten images
+  only, not MikuMikuDance or its models. The readme is what binds; this is
+  a summary of it.
+
+  The PNG files the program carries are the encodings in three.js's MMD
+  loader (release r160), by the three.js authors, under the MIT licence
+  (LICENSE-three.js).
+  https://github.com/mrdoob/three.js

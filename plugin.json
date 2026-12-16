@@ -2,10 +2,23 @@
   "id": "celesta-studio.mmd",
   "version": "0.0.1",
   "celesta": ">=0.12.0-beta.1, <1.0.0",
-  "license": "(MIT OR Apache-2.0) AND Zlib",
+  "license": "(MIT OR Apache-2.0) AND MIT AND Zlib AND LicenseRef-MikuMikuDance",
+  "licenseRefs": {
+    "LicenseRef-MikuMikuDance": {
+      "name": "MikuMikuDance's terms of use (readme.txt), for its shared toon textures",
+      "url": "https://sites.google.com/view/vpvp/"
+    }
+  },
   "module": "js/src/index.ts",
   "cargoPackage": "celesta-plugin-mmd",
-  "licenses": ["LICENSE-MIT", "LICENSE-APACHE", "vendor/bullet3/LICENSE.txt"],
+  "licenses": [
+    "LICENSE-MIT",
+    "LICENSE-APACHE",
+    "NOTICE",
+    "vendor/bullet3/LICENSE.txt",
+    "LICENSE-saba",
+    "LICENSE-three.js"
+  ],
   "components": [
     {
       "name": "Mmd",
