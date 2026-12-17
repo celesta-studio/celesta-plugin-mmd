@@ -3,8 +3,12 @@
 //!
 //! Everything here is in MMD's own space and units, with the file's
 //! quaternions and limits as they are; `scene.rs` takes the result to
-//! Celesta's space. The order of work and the IK solver follow saba's
-//! `PMXModel` and `MMDIkSolver`, which reproduce MikuMikuDance's.
+//! Celesta's space. The order of work follows saba's `PMXModel`; the
+//! appended transforms (`update_append` and `update_local`) are ported
+//! from its `PMXNode`, and the IK solver (`solve`, `solve_once`,
+//! `solve_plane`, and `decompose`) from its `MMDIkSolver`; all reproduce
+//! MikuMikuDance's. saba is Copyright (c) 2016-2017 benikabocha, under the
+//! MIT licence (`LICENSE-saba`).
 
 use crate::pmx;
 use glam::{EulerRot, Mat3, Mat4, Quat, Vec3};

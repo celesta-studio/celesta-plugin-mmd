@@ -1,0 +1,55 @@
+The MMD plugin for Celesta includes work of others:
+
+- Bullet Physics 3.25, under the zlib licence (LICENSE.txt). Its sources
+  are compiled into the plugin's program unmodified.
+  https://github.com/bulletphysics/bullet3
+
+  Some of the Bullet sources compiled into the program carry code of
+  others, under their own terms:
+
+  - libccd, by Daniel Fiser, under the BSD 3-clause licence
+    (LICENSE-libccd). The GJK simplex steps and the point-to-segment and
+    point-to-triangle distances in btGjkPairDetector.cpp are taken from
+    libccd's ccd.c and vec3.c.
+    https://github.com/danfis/libccd
+
+  - Discregrid, by Dan Koschier, under the MIT licence
+    (LICENSE-discregrid). btMiniSDF.cpp is based on its code.
+    https://github.com/InteractiveComputerGraphics/Discregrid
+
+  - btVoronoiSimplexSolver.cpp, under the Elsevier CDROM licence
+    agreement, which asks for this credit:
+    Parts of the source are "from the book Real-Time Collision Detection
+    by Christer Ericson, published by Morgan Kaufmann Publishers,
+    (c) 2005 Elsevier Inc."
+
+- saba, by benikabocha, under the MIT licence (LICENSE-saba). The plugin's
+  inverse kinematics (the CCD solver, the solver for links that turn about
+  one axis, and the decomposition of a turn into Euler angles) is ported
+  from saba's MMDIkSolver, and its appended transforms (付与) from saba's
+  PMXNode; the order in which bones are deformed follows saba's PMXModel.
+  https://github.com/benikabocha/saba
+
+- MikuMikuDance's shared toon textures, toon01 to toon10: part of
+  MikuMikuDance, by Yu Higuchi (樋口優), as the files Data/toon01.bmp to
+  Data/toon10.bmp of its distribution. The program carries their pixels,
+  unchanged, for models that name them by number, as other MikuMikuDance
+  players do. Neither the plugin's licences nor three.js's apply to them.
+  The terms they come with are MikuMikuDance's, in the readme.txt of the
+  ZIP that MikuMikuDance's home offers for download
+  (LicenseRef-MikuMikuDance in the plugin's manifest).
+  https://sites.google.com/view/vpvp/
+
+  As of MikuMikuDance 9.32, that readme lets anyone use MikuMikuDance
+  freely, commercially or not, without contacting its author, and asks
+  that MikuMikuDance itself be redistributed commercially only with the
+  permission of Crypton Future Media, who hold the rights to the
+  characters of the models it comes with. It neither forbids nor
+  explicitly permits redistributing the toon textures on their own. The
+  plugin carries these ten images only, not MikuMikuDance or its models.
+  The readme is what binds; this is a summary of it.
+
+  The PNG files the program carries are the encodings in three.js's MMD
+  loader (release r160), by the three.js authors, under the MIT licence
+  (LICENSE-three.js).
+  https://github.com/mrdoob/three.js/blob/r160/examples/jsm/loaders/MMDLoader.js
